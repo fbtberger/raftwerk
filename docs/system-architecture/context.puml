@@ -1,0 +1,26 @@
+@startuml
+!include style.iuml
+left to right direction
+actor "End user" as user
+actor "Operator" as op
+rectangle "Application front-end\n(web, REST, Android backend)" as fe
+rectangle "Raftwerk group\n(3..n Raftwerk nodes)" as rw #e8eef8
+rectangle "Application state machine\n(in-process, per node)" as app
+database "Application store\n(per node: PostgreSQL,\nBerkeley DB, files, memory)" as appdb
+database "Raft log + snapshots\n(per node: WAL or Berkeley DB)" as log
+rectangle "Keycloak\n(OpenID Connect)" as kc
+rectangle "Prometheus / Grafana" as prom
+rectangle "JMX console\n(JConsole, VisualVM)" as jmx
+rectangle "Container runtime\n(Docker / Compose)" as docker
+user --> fe : HTTPS
+fe --> rw : gRPC RaftClientService\n(mTLS + bearer token)
+op --> rw : gRPC admin RPCs\n(raft-admin role)
+rw --> app : apply / read / snapshot\n(StateMachine SPI)
+app --> appdb
+rw --> log
+rw ..> kc : JWKS keys\n(fetched, cached)
+fe ..> kc : tokens
+prom --> rw : GET /metrics
+docker --> rw : GET /health, /ready
+jmx --> rw : RaftNodeMXBean
+@enduml

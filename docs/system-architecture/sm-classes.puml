@@ -1,0 +1,60 @@
+@startuml
+!include style.iuml
+interface StateMachine {
+  +apply(index, command) : byte[]
+  +read(query) : byte[]
+  +beforeAppend(LeaderAppend, command) : byte[]
+  +prepareSnapshotWriter() : SnapshotWriter
+  +restoreSnapshot(InputStream)
+}
+interface LeaderPreparation {
+  +prepare(Leadership, command) : byte[]
+  +appended(command)
+  +leadershipLost()
+}
+interface LeaderAppend {
+  +asSubmitted(StateMachine, command)
+  +prepared(LeaderPreparation, command)
+}
+class StateMachineRegistry {
+  +stateMachine(name)
+  +catalog() : Optional<StateMachineCatalog>
+  +writeSnapshot(out)
+  +restoreSnapshot(in)
+}
+class StateMachineRegistration <<Spring bean>> {
+  name : String
+  stateMachine : StateMachine
+}
+interface StateMachineProvider <<SPI>> {
+  +type() : String
+  +open(entry) : StateMachine
+  +importFrom(entry, index, section) : StateMachine
+  +close(entry)
+}
+class StateMachineCatalog <<raft.catalog>>
+class CatalogEntry {
+  name, type, parameters
+  status : ACTIVE|FROZEN|IMPORTING|RETIRED
+  registeredAt, redirect
+}
+class ValueIssuerStateMachine <<fbt.values>>
+class KeyValueStateMachine <<demo>>
+class WitnessStateMachine
+class ClosedStateMachine
+class FrozenStateMachine
+LeaderPreparation -|> StateMachine
+StateMachineCatalog ..|> LeaderPreparation
+ValueIssuerStateMachine ..|> LeaderPreparation
+KeyValueStateMachine ..|> StateMachine
+WitnessStateMachine ..|> StateMachine
+ClosedStateMachine ..|> StateMachine
+FrozenStateMachine ..|> StateMachine
+StateMachineRegistry o-- "1 application" StateMachine
+StateMachineRegistry o-- "0..* named" StateMachine
+StateMachineRegistration ..> StateMachineRegistry : adds a name
+StateMachineCatalog --> "0..*" StateMachineProvider
+StateMachineCatalog *-- "0..*" CatalogEntry
+StateMachineCatalog ..> StateMachineRegistry : attach / close
+StateMachine ..> LeaderAppend : double dispatch
+@enduml

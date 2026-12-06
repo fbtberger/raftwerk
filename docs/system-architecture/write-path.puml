@@ -1,0 +1,40 @@
+@startuml
+!include style.iuml
+autonumber
+participant "RaftClient\n(application)" as C
+participant "ClientAuth-\nInterceptor" as A
+participant "RaftClientGrpc-\nService" as S
+participant "RaftNode\n(leader)" as L
+participant "StateMachine\n(target name)" as SM
+participant "RaftStorage" as ST
+participant "Followers" as F
+participant "ClientSessions" as CS
+C -> A : Submit(state_machine, command,\nclient_id, sequence, acked_sequence)\n+ Bearer token
+A -> A : verify token offline (JWKS),\nrole raft-write
+A -> S : forward
+S -> L : submitCommand(name, command, session tag)
+L -> L : overload check (pending writes)\nunknown / closed name check
+L -> SM : beforeAppend(LeaderAppend, command)
+alt plain state machine
+  SM -> L : asSubmitted(command)
+else LeaderPreparation
+  SM -> L : prepared(prepare(Leadership, command))
+  note right: may stamp values\nor refuse by throwing
+end
+L -> ST : appendEntriesDeferSync(entry)
+L -> F : AppendEntries (batched, pipelined)
+F --> L : success (matchIndex)
+ST --> L : fsync done
+L -> L : majority incl. own fsync:\ncommitIndex advances
+L -> CS : verdict(client_id, sequence)
+alt NEW
+  L -> SM : apply(index, command)
+  SM --> L : result
+  L -> CS : record result
+else DUPLICATE
+  CS --> L : recorded result
+end
+L --> S : result
+S --> C : SubmitResponse(result)
+note over F : every follower applies the same entry\nat the same index with the same verdict
+@enduml

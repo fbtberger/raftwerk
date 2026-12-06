@@ -1,0 +1,25 @@
+@startuml
+!include style.iuml
+hide empty description
+[*] --> Follower : start()\n(first timer x6 boot grace)
+Follower --> PreCandidate : election timeout,\nno leader heard
+PreCandidate : PreVote round, term unchanged\n(role is still FOLLOWER)
+PreCandidate --> Follower : no majority /\nleader heard
+PreCandidate --> Candidate : majority would vote
+Follower --> Candidate : TimeoutNow\n(leadership transfer)
+Candidate : term+1, vote for self,\nRequestVote to all voters
+Candidate --> Leader : majority of votes\n(separate majorities\nduring joint consensus)
+Candidate --> Follower : higher term or\ncurrent leader seen
+Leader : appends no-op of its term,\nheartbeats every 50 ms
+Leader --> Follower : higher term seen /\ntransfer done
+state "Learner" as Learner
+Learner : replicated to, never votes,\nnever counted in a majority
+[*] --> Learner : node.learner=true
+Learner --> Follower : promoteLearner()\ncommitted
+note right of Leader
+  A witness (node.witness=true) uses the same
+  states, campaigns 3x later, serves no client and
+  hands the lead to the first data node that holds
+  the whole log.
+end note
+@enduml

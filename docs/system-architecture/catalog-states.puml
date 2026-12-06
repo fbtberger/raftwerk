@@ -1,0 +1,15 @@
+@startuml
+!include style.iuml
+hide empty description
+[*] --> ACTIVE : Register(name, type, params)\nprovider.open()
+[*] --> IMPORTING : BeginImport(name, type, params)
+IMPORTING --> IMPORTING : ImportChunk(seq, data)
+IMPORTING --> ACTIVE : FinishImport(chunks, sha256)\nprovider.importFrom()
+IMPORTING --> [*] : AbortImport
+ACTIVE --> FROZEN : Freeze(redirect)
+FROZEN --> ACTIVE : Unfreeze
+ACTIVE --> RETIRED : Retire(redirect)
+FROZEN --> RETIRED : Retire(redirect)
+RETIRED : every command and query answers\nCLOSED(RETIRED, redirect); name never reused
+FROZEN : commands CLOSED(FROZEN), queries answered,\nExport(name) returns the snapshot section
+@enduml

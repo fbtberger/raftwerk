@@ -1,0 +1,36 @@
+@startuml
+!include style.iuml
+node "Docker host / Compose project" {
+  node "raft-node1 container" as n1 {
+    [Raftwerk node1\nJVM PID 1] as j1
+    database "volume\n/var/raft/node1" as v1
+  }
+  node "raft-node2 container" as n2 {
+    [Raftwerk node2] as j2
+    database "volume node2" as v2
+  }
+  node "raft-node3 container" as n3 {
+    [Raftwerk node3] as j3
+    database "volume node3" as v3
+  }
+  node "keycloak container" as kc {
+    [Keycloak\nrealm, roles raft-read/write/admin] as k
+  }
+}
+actor client
+j1 -- v1
+j2 -- v2
+j3 -- v3
+j1 <--> j2 : mTLS gRPC\nnode.port
+j2 <--> j3
+j1 <--> j3
+client --> j1 : gRPC client RPCs\nclient cert + token
+j1 ..> k : JWKS
+j2 ..> k
+j3 ..> k
+note bottom of n1
+  healthcheck: GET /ready on metrics.port
+  certs.sh: CA + CN=<node id> certificates,
+  reload every 10 s
+end note
+@enduml

@@ -1,0 +1,21 @@
+@startuml
+!include style.iuml
+autonumber
+participant "Application" as App
+participant "Nondeterminism-\nResolver" as R
+participant "RaftNode (leader)" as L
+participant "fbt.values\nValueIssuerStateMachine" as V
+participant "Application\nStateMachine" as SM
+App -> R : submit(CreateOrder without id, uuid, time)
+R -> R : collect unset fields marked\n(resolve) = SEQUENCE/UUID/TIMESTAMP/RANDOM
+R -> L : submit("fbt.values", IssueCommand)
+L -> V : prepare(): write LeaderStamp\n(clock millis, 32-byte seed)
+L -> L : append + replicate + commit
+L -> V : apply on every node:\ntimestamp = max(stamp, last issued)\nsequences += n, UUIDs = SHA-256(seed,...)
+V --> R : IssueResult
+R -> R : fill the fields
+R -> L : submit("", completed CreateOrder)
+L -> L : append + replicate + commit
+L -> SM : apply(index, CreateOrder)\n(deterministic, values inside)
+SM --> App : result
+@enduml

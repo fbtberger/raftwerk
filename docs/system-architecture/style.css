@@ -1,0 +1,31 @@
+@page { size: A4; margin: 20mm 18mm 20mm 18mm; }
+body { font-family: "Liberation Sans", Arial, sans-serif; font-size: 10pt; line-height: 1.42; color: #1d2433; }
+header#title-block-header { page-break-after: always; border-bottom: 3px solid #e87722; padding: 70mm 0 10mm 0; margin-bottom: 8mm; }
+h1.title { color: #1a3a6b; font-size: 30pt; margin: 0 0 4mm 0; border: none; }
+p.subtitle { font-size: 14pt; color: #556; margin: 0 0 12mm 0; }
+p.author { font-weight: bold; color: #1a3a6b; margin: 0; }
+p.date { color: #556; margin: 1mm 0 0 0; }
+.docinfo { page-break-after: avoid; }
+h1 { color: #1a3a6b; font-size: 18pt; border-bottom: 2px solid #e87722; padding-bottom: 2mm; margin-top: 0; }
+h2 { color: #1a3a6b; font-size: 13pt; margin-top: 7mm; page-break-after: avoid; }
+h3 { color: #1a3a6b; font-size: 11pt; page-break-after: avoid; }
+table { border-collapse: collapse; width: 100%; margin: 3mm 0 4mm 0; font-size: 8.8pt; page-break-inside: auto; }
+tr { page-break-inside: avoid; }
+th { background: #1a3a6b; color: #fff; text-align: left; padding: 1.6mm 2mm; }
+td { border-bottom: 1px solid #c8cfda; padding: 1.4mm 2mm; vertical-align: top; }
+tbody tr:nth-child(even) td { background: #f6f8fb; }
+.docinfo table th { display: none; }
+.docinfo td:first-child { width: 32%; }
+code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.4pt; color: #1a3a6b; }
+pre { background: #edf1f7; border-left: 3px solid #1a3a6b; padding: 3mm; font-size: 8.2pt; page-break-inside: avoid; }
+pre code { color: #1d2433; }
+figure { margin: 4mm 0; text-align: center; page-break-inside: avoid; }
+figure img { max-width: 100%; max-height: 205mm; }
+figcaption { font-size: 8.5pt; color: #556; font-style: italic; margin-top: 1.5mm; }
+.pagebreak { page-break-after: always; }
+nav#TOC { page-break-after: always; }
+nav#TOC::before { content: "Contents"; display: block; color: #1a3a6b; font-size: 18pt; font-weight: bold; border-bottom: 2px solid #e87722; padding-bottom: 2mm; margin-bottom: 4mm; }
+nav#TOC ul { list-style: none; padding-left: 0; }
+nav#TOC ul ul { padding-left: 6mm; font-size: 9pt; }
+nav#TOC a { color: #1d2433; text-decoration: none; }
+a { color: #1a3a6b; }

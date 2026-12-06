@@ -1,0 +1,36 @@
+@startuml
+!include style.iuml
+package "Gradle build fbtberger-raft (repository raftwerk)" {
+  component "fbtberger-raft\n(com.fbtberger:fbtberger-raft)" as core {
+  }
+  component "fbtberger-raft-nondeterminism-proto\n(fbtberger/nondeterminism.proto)" as ndp
+  component "fbtberger-raft-sharding\n(ShardingStrategy, RendezvousHash)" as sh
+}
+package "com.fbtberger.raft (packages inside fbtberger-raft)" as pk {
+  [raft\n(RaftNode, state machine SPI,\nstorage, sessions, catalog,\nmetrics, health, Spring config)] as p_core
+  [raft.transport\n(gRPC, Netty, Hadoop RPC,\nTLS, timeouts)] as p_tr
+  [raft.auth\n(Keycloak token check,\ntoken supplier)] as p_auth
+  [raft.client\n(RaftClient, ReadMode)] as p_cl
+  [raft.nondeterminism\n(value issuer, resolver)] as p_nd
+}
+core ..> ndp : api
+core ..> sh : api
+core -- pk
+p_core --> p_tr
+p_core --> p_auth
+p_nd --> p_core
+p_nd --> p_cl
+p_cl --> p_auth
+package "Consumers" {
+  [Raftzeit server\n(calendar)] as rz
+  [Raftzeit front-ends\n(routing only)] as rzf
+  [Raftspiel server\n(card game)] as rs
+  [raftload\n(talk demos, load)] as rl
+  [command .proto modules] as cmd
+}
+rz --> core
+rs --> core
+rl --> core
+rzf --> sh
+cmd --> ndp
+@enduml
