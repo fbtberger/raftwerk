@@ -1,0 +1,51 @@
+@startuml
+!include style.iuml
+node "Raftwerk node (one JVM, one Spring context)" {
+  [RaftServer\nmain(), optional CLI] as srv
+  [RaftNodeConfiguration\n(@Bean wiring)] as cfg
+  [RaftConfig\n(.properties)] as rc
+  package "gRPC server on node.port" {
+    [GrpcTransportServer] as gts
+    [RaftService\n(peer RPCs)] as peer
+    [ClientAuthInterceptor] as cai
+    [RaftClientGrpcService\n(client RPCs)] as cgs
+  }
+  [RaftNode\nconsensus core\n(one ReentrantLock)] as node
+  [ClientSessions\n(exactly-once table)] as sess
+  package "StateMachineRegistry" {
+    [application\nStateMachine] as app
+    [fbt.values\nValueIssuerStateMachine] as vi
+    [raft.catalog\nStateMachineCatalog] as cat
+    [user-registered\nnamed state machines] as dyn
+  }
+  [RaftStorage\nWalStorage | BerkeleyDbStorage | InMemoryStorage] as st
+  [RaftTransportFactory\n+ TimeoutTransport] as tf
+  [RaftMetrics\nMicrometer] as met
+  [MetricsHttpServer\n/metrics /health /ready\non metrics.port] as http
+  [HealthCheck] as hc
+  [RaftNodeMBean\n(JMX)] as mb
+  [TlsMaterial\n(hot reload)] as tls
+}
+srv --> cfg
+cfg ..> rc
+gts --> peer
+gts --> cai
+cai --> cgs
+peer --> node : RaftRpcHandler
+cgs --> node
+node --> sess
+node --> app
+node --> vi
+node --> cat
+cat --> dyn : attach / close
+node --> st
+node --> tf : outbound RPCs
+node --> met
+http --> hc
+hc --> node
+http --> met
+mb --> node
+gts ..> tls
+tf ..> tls
+http ..> tls
+@enduml

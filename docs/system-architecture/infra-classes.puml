@@ -1,0 +1,54 @@
+@startuml
+!include style.iuml
+package storage {
+  interface RaftStorage {
+    +appendEntries(entries)
+    +appendEntriesDeferSync(entries)
+    +getLogEntry(index) / truncateFrom(index)
+    +setTermAndVote(term, votedFor)
+    +beginSnapshot(index, term) : SnapshotSink
+    +readSnapshotData(...)
+    +saveSnapshotAndCompact(snapshot)
+  }
+  class WalStorage <<default>>
+  class BerkeleyDbStorage
+  class InMemoryStorage <<tests>>
+  class RaftStorageFactory
+  class StorageMigration
+  WalStorage ..|> RaftStorage
+  BerkeleyDbStorage ..|> RaftStorage
+  InMemoryStorage ..|> RaftStorage
+  RaftStorageFactory ..> RaftStorage : raft.storage.type
+  RaftStorageFactory ..> StorageMigration : reconcile()
+}
+package transport {
+  interface RaftRpcHandler
+  interface RaftTransport {
+    +requestVote / preVote
+    +appendEntries / installSnapshot
+    +timeoutNow / readIndex
+  }
+  interface RaftTransportFactory {
+    +connect(address)
+  }
+  interface RaftTransportServer
+  class TimeoutTransport <<decorator>>
+  class GrpcTransport
+  class NettyTransport
+  class HadoopTransport
+  class TlsConfig
+  class TlsMaterial
+  TimeoutTransport ..|> RaftTransport
+  GrpcTransport ..|> RaftTransport
+  NettyTransport ..|> RaftTransport
+  HadoopTransport ..|> RaftTransport
+  TimeoutTransport o-- RaftTransport
+  RaftTransportFactory ..> RaftTransport
+  RaftTransportServer --> RaftRpcHandler
+  TlsConfig --> TlsMaterial
+}
+class RaftNode
+RaftNode ..|> RaftRpcHandler
+RaftNode --> RaftStorage
+RaftNode --> RaftTransportFactory
+@enduml

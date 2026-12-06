@@ -23,7 +23,10 @@ is provided via Micrometer/Prometheus metrics.
 **New here?** [docs/start-here.md](docs/start-here.md) ([PDF](docs/start-here.pdf)) shows in six
 steps which interfaces an application implements to become a complete Raft application.
 
-For a detailed system architecture with UML diagrams, see
+The complete system architecture (arc42: context, building blocks, runtime, deployment,
+cross-cutting concepts, decisions, risks) with UML diagrams is in
+[docs/system-architecture/system-architecture.pdf](docs/system-architecture/system-architecture.pdf).
+The feature-by-feature architecture notes are in
 [docs/architecture.pdf](docs/architecture.pdf).
 For a quick API reference, see the
 [developer cheatsheet](docs/cheatsheet.pdf).

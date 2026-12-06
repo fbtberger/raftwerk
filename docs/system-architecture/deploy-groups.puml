@@ -1,0 +1,39 @@
+@startuml
+!include style.iuml
+node "front-end host(s)" {
+  [Front-end\nShardingStrategy\n(RendezvousHash over group ids)] as fe
+}
+node "host A" {
+  [g1 data node 1\n(leader)] as g1a
+}
+node "host B" {
+  [g1 data node 2] as g1b
+}
+node "host C" {
+  [g2 data node 1\n(leader)] as g2a
+}
+node "host D" {
+  [g2 data node 2] as g2b
+}
+node "host E" {
+  [g1 witness] as g1w
+  [g2 witness] as g2w
+}
+node "backup host" {
+  [g1 learner\n(backup)] as g1l
+  [g2 learner\n(backup)] as g2l
+}
+cloud "off-site backup" as off
+fe --> g1a : keys hashed to g1
+fe --> g2a : keys hashed to g2
+g1a -- g1b
+g1a -- g1w
+g1b -- g1w
+g2a -- g2b
+g2a -- g2w
+g2b -- g2w
+g1a ..> g1l : log replication\n(no vote)
+g2a ..> g2l
+g1l ..> off : stopped copy\n(restic)
+g2l ..> off
+@enduml

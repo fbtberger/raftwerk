@@ -1,0 +1,22 @@
+@startuml
+!include style.iuml
+start
+:RaftClient.query(state_machine, query, ReadMode);
+switch (ReadMode)
+case (READ_INDEX, default)
+  :leader: readIndex = max(commitIndex,\nindex of its own no-op);
+  :heartbeat round,\nwait for a majority;
+case (LEASE)
+  if (lease valid? (majority acked\nwithin the election timeout)) then (yes)
+    :no extra round trip;
+  else (no)
+    :fall back to READ_INDEX;
+  endif
+case (FOLLOWER)
+  :follower / learner asks the leader\nfor a read index (ReadIndex RPC);
+  :leader confirms leadership\nwith a heartbeat round;
+endswitch
+:wait until lastApplied >= read index\n(follower: at most 2 s, else next node);
+:StateMachine.read(query) under the node lock;
+stop
+@enduml
