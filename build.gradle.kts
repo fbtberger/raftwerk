@@ -188,6 +188,10 @@ protobuf {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Build speed: the test classes are spread over several JVMs (half the cores, at least one).
+    // Every cluster test picks its ports with ServerSocket(0) or runs in-process, so two JVMs
+    // never fight over a port.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
     finalizedBy(tasks.jacocoTestReport)
 }
 

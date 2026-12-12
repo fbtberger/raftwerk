@@ -336,6 +336,34 @@ stickiness decides whether it wins. `ElectionFixesTest` pins each one.
 
 This produces a shadow JAR at `build/libs/fbtberger-raft-1.0.0-all.jar`.
 
+## Build speed
+
+`gradle.properties` switches on three Gradle features, and the build script spreads the tests:
+
+| Setting | Effect |
+|---|---|
+| `org.gradle.caching=true` | Task outputs are kept in the local build cache (`~/.gradle/caches/build-cache-1`) and reused, also after `clean` and when switching branches. |
+| `org.gradle.configuration-cache=true` | The configuration phase is skipped when no build script changed. |
+| `org.gradle.parallel=true` | Independent projects and included builds build at the same time. |
+| `maxParallelForks` (build script) | The test classes run in several JVMs, half the CPU cores. |
+
+The cluster tests pick their ports with `ServerSocket(0)` or run in-process, so two test JVMs
+never compete for a port. Keep it that way in new tests. The ratchet tasks
+(`gradle/ratchet.gradle.kts`) keep their helpers in an `object`, because the configuration
+cache cannot store a task that refers to functions of the script.
+
+Measured in the cloud container (4 cores) on 2026-12-12:
+
+| Build | Before | After |
+|---|---|---|
+| `clean build`, empty cache | 2 min 35 s | 1 min 45 s |
+| `clean build`, cache filled | 2 min 35 s | 1 s |
+| `build`, nothing changed | 1 s | 1 s |
+
+If a build behaves oddly, `./gradlew build --no-build-cache --no-configuration-cache` runs it
+the old way. `./gradlew clean` does not empty the build cache; delete
+`~/.gradle/caches/build-cache-1` for that.
+
 ## Running a demo cluster
 
 Open three terminals, one per node:
