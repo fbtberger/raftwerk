@@ -28,7 +28,7 @@ repositories {
     mavenCentral()
 }
 
-val protobufVersion = "3.25.3"
+val protobufVersion = "4.36.2"
 
 dependencies {
     // `api`: the generated option classes extend protobuf's, and a consumer's generated
