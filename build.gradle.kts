@@ -92,8 +92,8 @@ repositories {
     mavenCentral()
 }
 
-val grpcVersion = "1.62.2"
-val protobufVersion = "3.25.3"
+val grpcVersion = "1.68.1"
+val protobufVersion = "4.36.2"
 val springVersion = "6.1.6"
 val micrometerVersion = "1.13.0"
 val nettyVersion = "4.1.108.Final"
