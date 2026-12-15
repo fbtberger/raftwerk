@@ -476,7 +476,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    */
   private void resetElectionTimer() {
     if (!started) return;
-    if (majority() == 1) {
+    // Only a voter of a one-voter group elects itself at once. A node outside the configuration
+    // -- a learner joining a one-node group, or the old node after it removed itself -- arms the
+    // timer like any other: startElection() would hand straight back here and recurse until the
+    // stack overflows (found moving the one-node Aufwandserfassung server from the Pi to Hetzner).
+    if (majority() == 1 && currentConfiguration.containsKey(config.selfId())) {
       startElection();
       return;
     }
