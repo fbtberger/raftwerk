@@ -362,6 +362,52 @@ class StorageMigrationTest {
     assertFalse(empty.isMoreUpToDateThan(new StorageMigration.LogPosition(1, 1)));
   }
 
+  /** The position appears in the migration's log line; it must say which log is which. */
+  @Test
+  void aPositionPrintsItsTermAndIndex() {
+    assertEquals("term=4,index=10", new StorageMigration.LogPosition(4, 10).toString());
+  }
+
+  // ── batching and the edges of reconcile ──────────────────────────────────
+
+  /** More entries than one batch: every full batch and the remainder all arrive, in order. */
+  @Test
+  void aLogLongerThanOneBatchIsCopiedWhole() {
+    int total = 1_234; // two full batches of 500 and a remainder
+    try (RaftStorage source = new InMemoryStorage();
+        RaftStorage target = new WalStorage(new File(dataDir.toFile(), "dst"))) {
+      source.appendEntries(entries(1, total, 2));
+
+      assertEquals(total, StorageMigration.copy(source, target));
+
+      assertEquals(total, target.getLastLogIndex());
+      for (int i = 1; i <= total; i++) {
+        assertEquals("cmd-" + i, target.getLogEntry(i).getCommand().toStringUtf8(), "index " + i);
+      }
+    }
+  }
+
+  /** The in-memory backend has nothing on disk to reconcile with, whatever lies in the dir. */
+  @Test
+  void theMemoryBackendIsNeverReconciled() {
+    try (RaftStorage wal = new WalStorage(dataDir.toFile())) {
+      wal.appendEntries(entries(1, 3, 1));
+    }
+
+    assertFalse(StorageMigration.reconcile(StorageType.MEMORY, dataDir));
+    assertTrue(StorageMigration.hasFilesFor(StorageType.WAL, dataDir));
+    assertFalse(StorageMigration.hasFilesFor(StorageType.MEMORY, dataDir));
+  }
+
+  /** A data dir that does not exist yet holds no files of any backend. */
+  @Test
+  void aMissingDataDirHasNoFiles() {
+    Path missing = dataDir.resolve("not-there");
+
+    assertFalse(StorageMigration.hasFilesFor(StorageType.WAL, missing));
+    assertFalse(StorageMigration.hasFilesFor(StorageType.BDB, missing));
+  }
+
   private static List<LogEntry> entries(int fromInclusive, int toInclusive, long term) {
     List<LogEntry> list = new ArrayList<>();
     for (int i = fromInclusive; i <= toInclusive; i++) {

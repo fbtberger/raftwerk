@@ -125,6 +125,60 @@ class HealthCheckTest {
     assertEquals(3, ServerRole.values().length);
   }
 
+  // ── serving(): stricter than readiness (v105) ─────────────────────────────
+
+  @Test
+  void servingIsDownForAWitness_whateverItsRole() throws Exception {
+    RaftNode node =
+        new RaftNode(
+            singleNodeConfig().asWitness(10),
+            new InMemoryStorage(),
+            new KeyValueStateMachine(),
+            addr -> null,
+            RaftMetrics.noop());
+    try {
+      HealthCheck.Status status = new HealthCheck(node, new InMemoryStorage()).serving();
+      assertFalse(status.ok());
+      assertTrue(status.message().startsWith("witness"), status.message());
+    } finally {
+      node.shutdown();
+    }
+  }
+
+  @Test
+  void servingIsDownForAFollowerWithNoLeaderContact() {
+    RaftNode node = createFollower();
+    try {
+      HealthCheck.Status status = new HealthCheck(node, new InMemoryStorage()).serving();
+      assertFalse(status.ok());
+      assertEquals(
+          HealthCheck.readinessStatus(ServerRole.FOLLOWER, false, false, null).message(),
+          status.message());
+    } finally {
+      node.shutdown();
+    }
+  }
+
+  @Test
+  void servingIsUpForACaughtUpSingleNodeLeader() throws Exception {
+    RaftNode node =
+        new RaftNode(
+            singleNodeConfig(),
+            new InMemoryStorage(),
+            new KeyValueStateMachine(),
+            addr -> null,
+            RaftMetrics.noop());
+    try {
+      node.start();
+      Await.until("the single node reports itself ready to serve", 5_000, node::isReadyToServe);
+      HealthCheck.Status status = new HealthCheck(node, new InMemoryStorage()).serving();
+      assertTrue(status.ok(), status.message());
+      assertEquals("leader", status.message());
+    } finally {
+      node.shutdown();
+    }
+  }
+
   // ── isReadyToServe integration (achievable node states) ───────────────────
 
   @Test

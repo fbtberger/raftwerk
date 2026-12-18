@@ -237,6 +237,21 @@ class KeyValueStateMachineTest {
         () -> sm.restoreSnapshot(new byte[] {0, 0, 0, 10, 'x'})); // count=10 but no data
   }
 
+  /** The streamed restore wipes what it does not bring, exactly like the array form. */
+  @Test
+  void theStreamedRestoreAlsoWipesKeysTheSnapshotDoesNotHave() throws Exception {
+    KeyValueStateMachine source = new KeyValueStateMachine();
+    source.apply("SET kept 1".getBytes(StandardCharsets.UTF_8));
+    byte[] snapshot = source.takeSnapshot();
+
+    KeyValueStateMachine other = new KeyValueStateMachine();
+    other.apply("SET extra key".getBytes(StandardCharsets.UTF_8));
+    other.restoreSnapshot(new java.io.ByteArrayInputStream(snapshot));
+
+    assertEquals("1", other.get("kept"));
+    assertNull(other.get("extra"));
+  }
+
   @Test
   void theStreamedSnapshotIsTheSameSnapshotAsTheArray() throws Exception {
     KeyValueStateMachine sm = new KeyValueStateMachine();

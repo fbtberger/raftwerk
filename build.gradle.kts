@@ -71,6 +71,7 @@ pitest {
     targetTests.set(listOf(
         "com.fbtberger.raft.QuorumTest",
         "com.fbtberger.raft.RaftConfigOfTest",
+        "com.fbtberger.raft.RaftConfigCopyTest",
         "com.fbtberger.raft.HealthCheckTest",
         "com.fbtberger.raft.KeyValueStateMachineTest",
         "com.fbtberger.raft.KeyValueStateMachineCowTest",
