@@ -6,8 +6,8 @@ package com.fbtberger.raft.transport;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.fbtberger.raft.Openssl;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -58,15 +58,6 @@ class TlsConfigHandshakeTest {
     }
   }
 
-  private static boolean opensslAvailable() {
-    try {
-      new ProcessBuilder("openssl", "version").start().waitFor();
-      return true;
-    } catch (Exception e) {
-      return false;
-    }
-  }
-
   private static void runOpenssl(String... args) throws Exception {
     java.util.List<String> cmd = new java.util.ArrayList<>();
     cmd.add("openssl");
@@ -83,7 +74,7 @@ class TlsConfigHandshakeTest {
       "a real client-server TLS handshake succeeds with the JDK provider — "
           + "the actual regression this test exists for")
   void realHandshakeSucceeds() throws Exception {
-    assumeTrue(opensslAvailable(), "openssl not on PATH — skipping");
+    Openssl.requireOrSkipOutsideCi();
 
     Path dir = Files.createTempDirectory("tls-config-handshake-test-");
     Path caKey = dir.resolve("ca.key");

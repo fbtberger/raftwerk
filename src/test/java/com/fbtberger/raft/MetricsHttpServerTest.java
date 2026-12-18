@@ -157,8 +157,7 @@ class MetricsHttpServerTest {
   @Test
   @DisplayName("with tls.enabled=true, metricsHttpServer() serves HTTPS (Change 78), not plaintext")
   void servesHttpsWhenTlsEnabled() throws Exception {
-    org.junit.jupiter.api.Assumptions.assumeTrue(
-        opensslAvailable(), "openssl not on PATH — skipping");
+    Openssl.requireOrSkipOutsideCi();
 
     Path dir = Files.createTempDirectory("metrics-tls-test-");
     Path keyFile = dir.resolve("node.key");
@@ -223,15 +222,6 @@ class MetricsHttpServerTest {
       }
     } finally {
       node.shutdown();
-    }
-  }
-
-  private static boolean opensslAvailable() {
-    try {
-      new ProcessBuilder("openssl", "version").start().waitFor();
-      return true;
-    } catch (Exception e) {
-      return false;
     }
   }
 
