@@ -1,0 +1,79 @@
+@startuml
+!include style.iuml
+hide empty members
+
+class RaftNode <<context>> {
+  ~state : RoleState {volatile}
+  ~lock : ReentrantLock
+  ~store : RaftStorage
+  ~commitIndex, lastApplied
+  ~currentConfiguration, oldConfiguration, currentLearners
+  ~peerTransports
+  ~pendingClientRequests, clientSessions
+  --
+  +handleAppendEntries(req)
+  +handleRequestVote(req) / handlePreVote(req)
+  +submitCommand(...) / readIndex() / addServer(...)
+  ~transitionTo(next, between)
+  ~becomeFollowerLocked(term) : FollowerState
+  ~becomeLeaderLocked()
+  ~startRealElection(term, transfer)
+}
+
+abstract class RoleState <<sealed>> {
+  {abstract} role() : ServerRole
+  enter() / exit()
+  {abstract} onElectionTimeout()
+  {abstract} mayCampaign() : boolean
+  {abstract} hasLeaderContact() : boolean
+  {abstract} isReadyToServe() : boolean
+  asLeader() : LeaderState
+  asFollower() : FollowerState
+  transferTarget() / pendingReadCount() / noOpIndex()
+}
+
+abstract class NonLeaderState <<sealed>> {
+  onElectionTimeout() : PreVote round
+  hasLeaderContact() : last contact < 150 ms
+}
+
+class FollowerState {
+  -snapshotReceiver
+  handleAppendEntries(req)
+  handleInstallSnapshot(req)
+  exit() : drop half-received snapshot
+}
+
+class CandidateState {
+  -electionTerm
+  -votesGranted
+  enter() : vote for self, RequestVote
+}
+
+class LeaderState {
+  -nextIndex, matchIndex
+  -peerInflight, leaderDiskMatchIndex
+  -leaderNoOpIndex, heartbeatTask
+  -pendingReadBarriers, peerLastAckMs
+  -leaderTransferTarget, snapshotTransfers
+  enter() : no-op entry, heartbeats
+  exit() : fail reads and uncommitted writes
+  leads(term) : boolean
+  appendAndReplicateLocked(entry)
+  readIndex() / startLeadershipTransferLocked(id)
+}
+
+enum ServerRole {
+  FOLLOWER
+  CANDIDATE
+  LEADER
+}
+
+RaftNode o--> "1" RoleState : state
+RoleState <|-- NonLeaderState
+RoleState <|-- LeaderState
+NonLeaderState <|-- FollowerState
+NonLeaderState <|-- CandidateState
+RoleState ..> ServerRole : role()
+RoleState --> RaftNode : node
+@enduml

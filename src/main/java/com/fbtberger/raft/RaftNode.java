@@ -23,7 +23,6 @@ import com.fbtberger.raft.transport.RaftTransport;
 import com.fbtberger.raft.transport.RaftTransportFactory;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
@@ -39,7 +38,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -55,14 +53,24 @@ import org.slf4j.LoggerFactory;
  * anything that must survive a crash, talks to peers through gRPC stubs it creates on demand via a
  * supplied factory (so it can connect to newly added members on its own), and hands committed
  * commands to a {@link StateMachine}.
+ *
+ * <p>The role-dependent behaviour follows the State pattern: this class is the context and holds
+ * what every role shares and keeps across roles -- the persistent state (via {@link RaftStorage}),
+ * commit and apply indexes, the cluster configuration, the peer connections, the client sessions
+ * and the state machines -- and delegates everything that depends on the role to the {@link
+ * RoleState} in {@link #state}: {@link FollowerState}, {@link CandidateState} or {@link
+ * LeaderState}. The leader's volatile state of Figure 2 (nextIndex, matchIndex) and everything else
+ * that exists only while this server leads lives in its {@link LeaderState}, a new one for every
+ * term won. The role classes are package-private and reach into this class's package-private
+ * fields; they are part of this class in all but the file.
  */
 public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(RaftNode.class);
 
-  private static final int HEARTBEAT_INTERVAL_MS = 50;
-  private static final int ELECTION_TIMEOUT_MIN_MS = 150;
-  private static final int ELECTION_TIMEOUT_MAX_MS = 300;
+  static final int HEARTBEAT_INTERVAL_MS = 50;
+  static final int ELECTION_TIMEOUT_MIN_MS = 150;
+  static final int ELECTION_TIMEOUT_MAX_MS = 300;
 
   /** How much longer than a data node a witness waits before it stands for election. */
   static final int WITNESS_ELECTION_FACTOR = 3;
@@ -84,12 +92,12 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   private static final int BOOT_DELAY_FACTOR = 6;
 
   // §10.2.2: cap each AppendEntries batch so heartbeats aren't starved.
-  private static final int MAX_BATCH_BYTES = 1_048_576; // 1 MB
+  static final int MAX_BATCH_BYTES = 1_048_576; // 1 MB
   // §10.2.2: maximum pipelined AppendEntries RPCs in flight per peer.
-  private static final int MAX_INFLIGHT_APPENDS = 2;
+  static final int MAX_INFLIGHT_APPENDS = 2;
 
-  private final RaftConfig config;
-  private final RaftStorage store;
+  final RaftConfig config;
+  final RaftStorage store;
 
   /**
    * The state machines this node drives. On a witness this is a registry that holds nothing but a
@@ -101,91 +109,76 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * A witness: a voting member with a log and no state machine. See {@link #isWitness()}. Fixed for
    * the life of the node; it comes from {@code node.witness}.
    */
-  private final boolean witness;
+  final boolean witness;
 
   /**
    * Peers that answered a TimeoutNow with "I am a witness". Learned, not configured: the cluster
    * configuration does not say who is one. Only used to choose whom to hand the lead to, so a wrong
    * or missing entry costs one refused transfer and nothing else.
    */
-  private final java.util.Set<String> knownWitnesses = ConcurrentHashMap.newKeySet();
+  final java.util.Set<String> knownWitnesses = ConcurrentHashMap.newKeySet();
 
   private final RaftTransportFactory transportFactory;
-  private final RaftMetrics metrics;
-  private final Map<String, RaftTransport> peerTransports =
-      new ConcurrentHashMap<>(); // excludes self
-  private final ScheduledExecutorService scheduler;
+  final RaftMetrics metrics;
+  final Map<String, RaftTransport> peerTransports = new ConcurrentHashMap<>(); // excludes self
+  final ScheduledExecutorService scheduler;
 
   /** Snapshot work only; see the constructor for why it is not the scheduler. */
   private final ExecutorService snapshotExecutor;
 
-  private final ReentrantLock lock = new ReentrantLock();
-  private volatile ServerRole role = ServerRole.FOLLOWER;
-  private volatile String currentLeaderId = null;
+  final ReentrantLock lock = new ReentrantLock();
+
+  /**
+   * The role this server plays now (§5.1) -- the State of the State pattern; see {@link RoleState}.
+   * Replaced only under {@code lock}, by {@link #transitionTo} and {@link #becomeFollowerLocked};
+   * volatile so a health probe can ask it without the lock.
+   */
+  volatile RoleState state = new FollowerState(this);
+
+  volatile String currentLeaderId = null;
 
   // Volatile state on all servers (Figure 2).
-  private final AtomicLong commitIndex = new AtomicLong(0);
-  private final AtomicLong lastApplied = new AtomicLong(0);
+  final AtomicLong commitIndex = new AtomicLong(0);
+  final AtomicLong lastApplied = new AtomicLong(0);
 
-  // Volatile state on leaders, reinitialized after every election (Figure 2).
-  private final Map<String, Long> nextIndex = new ConcurrentHashMap<>();
-  private final Map<String, Long> matchIndex = new ConcurrentHashMap<>();
-  // §10.2.2: in-flight AppendEntries RPCs per peer for pipelining.
-  private final Map<String, Integer> peerInflight = new ConcurrentHashMap<>();
   // v101 — replication diagnostics. Until now BOTH ways a peer can fall out of
   // replication were silent: a missing transport made replicateTo() return without a
   // word, and a failed AppendEntries future was swallowed in whenComplete(). A follower
   // could therefore sit at a stale index for hours with nothing in any log to show for
   // it (seen on kwatro-1: log stuck at 336, state machine empty, leader silent).
   private final Map<String, Long> peerLastFailureLogMs = new ConcurrentHashMap<>();
-  private final Map<String, String> peerLastFailure = new ConcurrentHashMap<>();
+  final Map<String, String> peerLastFailure = new ConcurrentHashMap<>();
   // v117 — consecutive replication transport failures per peer. A plain gRPC channel that has
   // gone into a persistent io-failure against a peer which was recreated (new container / new
   // IP) does not reliably re-resolve and reconnect on its own — it can hammer the dead
   // connection indefinitely while the peer sits at a stale index (the "learner stuck at 0,
   // leader silent" signature). After MAX_CONSECUTIVE_FAILURES_BEFORE_REBUILD in a row we discard
   // the cached transport and build a fresh one; reset to 0 on any success or after a rebuild.
-  private final Map<String, Integer> peerConsecutiveFailures = new ConcurrentHashMap<>();
-  private static final int MAX_CONSECUTIVE_FAILURES_BEFORE_REBUILD = 3;
+  final Map<String, Integer> peerConsecutiveFailures = new ConcurrentHashMap<>();
+  static final int MAX_CONSECUTIVE_FAILURES_BEFORE_REBUILD = 3;
   // Bound the churn: the common case is ONE dead peer under a healthy leader, which would
   // otherwise rebuild every few heartbeats until the peer returns. Rebuild at most this often
   // per peer; the first rebuild after an outage still fires immediately (lastRebuild defaults 0).
-  private final Map<String, Long> peerLastRebuildMs = new ConcurrentHashMap<>();
-  private static final long REBUILD_COOLDOWN_MS = 2_000;
-  private volatile long lastReplicationStatusLogMs = 0;
+  final Map<String, Long> peerLastRebuildMs = new ConcurrentHashMap<>();
+  static final long REBUILD_COOLDOWN_MS = 2_000;
+  volatile long lastReplicationStatusLogMs = 0;
 
   /**
    * Highest commitIndex the leader has told us about — lets a follower know it is behind (v105).
    */
-  private volatile long leaderCommitSeen = 0;
+  volatile long leaderCommitSeen = 0;
 
   private static final long FAILURE_LOG_THROTTLE_MS = 5_000;
-  private static final long REPLICATION_STATUS_INTERVAL_MS = 10_000;
+  static final long REPLICATION_STATUS_INTERVAL_MS = 10_000;
 
-  // §10.2.1: tracks how far the leader's own disk writes have been
-  // durably synced, so the leader can replicate to followers in
-  // parallel with writing to its own disk.
-  private final AtomicLong leaderDiskMatchIndex = new AtomicLong(0);
-  // §4 errata: index of the no-op appended when this leader took office.
-  // Config changes are rejected until commitIndex >= this value.
-  private volatile long leaderNoOpIndex = Long.MAX_VALUE;
-
-  private final Map<Long, CompletableFuture<byte[]>> pendingClientRequests =
-      new ConcurrentHashMap<>();
+  final Map<Long, CompletableFuture<byte[]>> pendingClientRequests = new ConcurrentHashMap<>();
 
   /**
    * Client sessions (§8): which tagged commands have been applied, and with what result. Replicated
    * state -- changed only in {@link #applyCommittedEntries}, saved in every snapshot, replaced
    * whenever one is restored. Guarded by {@code lock}.
    */
-  private final ClientSessions clientSessions = new ClientSessions();
-
-  // Leader-side: in-progress chunked snapshot transfers per peer (§7).
-  private final Map<String, SnapshotTransfer> snapshotTransfers = new ConcurrentHashMap<>();
-
-  // Follower-side: buffer for reassembling incoming snapshot chunks.
-  /** The snapshot this follower is currently receiving, chunk by chunk; null between transfers. */
-  private SnapshotReceiver snapshotReceiver;
+  final ClientSessions clientSessions = new ClientSessions();
 
   // The cluster membership currently in effect (§6): id -> "host:port",
   // including self. Always reflects the *latest* configuration entry in
@@ -196,8 +189,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // is the log index that configuration came from, or 0 if there is no
   // configuration entry yet and we're still running on the bootstrap
   // configuration from the .properties file.
-  private volatile Map<String, String> currentConfiguration;
-  private volatile long currentConfigurationIndex;
+  volatile Map<String, String> currentConfiguration;
+  volatile long currentConfigurationIndex;
 
   // §4.2.1 Non-voting learners: id -> "host:port" of every learner in the
   // effective configuration. The leader replicates to these exactly like
@@ -207,7 +200,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // never counted in {@link #majority()}. A learner is promoted to a voting
   // member via {@link #promoteLearner} once it has caught up. Always kept
   // disjoint from {@link #currentConfiguration}.
-  private volatile Map<String, String> currentLearners = Map.of();
+  volatile Map<String, String> currentLearners = Map.of();
 
   // Guards against overlapping background snapshots (§5.1 COW).
   /** How long {@link #shutdown()} waits for a snapshot that is already being written. */
@@ -222,60 +215,22 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // On the monotonic clock ({@link #nowMs()}), like every interval this class measures for
   // an election or a lease: the wall clock can be set, and a step backwards would stretch
   // "recently" by the size of the step. NEVER stands for "no contact yet".
-  private volatile long lastLeaderContactMs = NEVER;
+  volatile long lastLeaderContactMs = NEVER;
 
   /** Far enough in the past for any window, and far enough from the edge not to overflow. */
   private static final long NEVER = Long.MIN_VALUE / 2;
 
   /** Milliseconds on the monotonic clock. Good for differences only; it is not a time of day. */
-  private static long nowMs() {
+  static long nowMs() {
     return System.nanoTime() / 1_000_000;
   }
 
-  /**
-   * Counts the AppendEntries requests this node has sent. A ReadIndex barrier notes the count when
-   * it is created and is confirmed only by answers to requests sent after it. Guarded by {@code
-   * lock}.
-   */
-  private long appendEntriesSent = 0;
-
-  // §3.10: ongoing leadership transfer target, or null if none.
-  private volatile String leaderTransferTarget = null;
-  private volatile CompletableFuture<Void> leaderTransferResult = null;
-  private volatile ScheduledFuture<?> leaderTransferTimeout = null;
-
-  /**
-   * Whether TimeoutNow has already gone out for the transfer in flight.
-   *
-   * <p>checkTransferReadyLocked() runs from every AppendEntries response for the target, and the
-   * state it used to test -- leaderTransferTarget -- is only cleared in the outbound call's
-   * asynchronous callback. Under load several responses arrive before that callback returns, so
-   * each of them sent another TimeoutNow.
-   *
-   * <p>The target then defeats itself: every TimeoutNow abandons the campaign the previous one
-   * started. Measured on the cluster, in four milliseconds -- three sends, three elections, terms
-   * 81, 82, 83, none of them finished, and the target ended up a follower voting for the leader it
-   * was supposed to replace. It explains why the transfer worked when the cluster was idle and
-   * never worked under load: idle means one response.
-   */
-  private volatile boolean leaderTransferSent = false;
-
-  // Linearizable reads (ReadIndex / Lease): pending read barriers awaiting
-  // leadership confirmation from a majority of peers.
-  private final List<ReadBarrier> pendingReadBarriers = new ArrayList<>();
-  // Lease-based reads: per peer, when the latest AppendEntries it acknowledged was SENT
-  // (monotonic clock). Not when the answer arrived: the follower restarted its election
-  // timer no later than it answered, and nothing bounds how long the answer then travelled.
-  // Counting from the send is the one instant that is certainly not after the follower's.
-  private final Map<String, Long> peerLastAckMs = new ConcurrentHashMap<>();
-
   // Joint consensus (§6): the old configuration during a C_old,new
   // transition, or null when not in joint mode.
-  private volatile Map<String, String> oldConfiguration;
+  volatile Map<String, String> oldConfiguration;
 
   private final Random random = new Random();
   private ScheduledFuture<?> electionTimer;
-  private ScheduledFuture<?> heartbeatTask;
 
   // v119 -- staleness guard for the election timer.
   //
@@ -388,7 +343,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         store::getCurrentTerm,
         commitIndex::get,
         lastApplied::get,
-        () -> role.ordinal(),
+        () -> state.role().ordinal(),
         () -> currentConfiguration.size(),
         store::getLastLogIndex,
         store::getSnapshotIndex);
@@ -474,7 +429,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * must not start timing out and kicking off elections prematurely, as that would inflate terms
    * and disrupt the current leader.
    */
-  private void resetElectionTimer() {
+  void resetElectionTimer() {
     if (!started) return;
     // Only a voter of a one-voter group elects itself at once. A node outside the configuration
     // -- a learner joining a one-node group, or the old node after it removed itself -- arms the
@@ -538,361 +493,87 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   /**
-   * §4.2.3 PreVote + §5.2: before bumping the term, first check with a majority that they'd grant a
-   * vote and haven't heard from a leader recently. Only if the PreVote succeeds does the real
-   * election start. Single-node clusters skip PreVote and elect immediately.
+   * The election timer has expired: what happens now is the role's business ({@link
+   * RoleState#onElectionTimeout()}) -- a follower or candidate runs a PreVote round (§4.2.3) and,
+   * if it wins it, an election (§5.2); a leader does nothing.
    */
   // Package-private for the election tests -- see startElectionIfCurrent.
   void startElection() {
     lock.lock();
     try {
-      // v119: a leader has nothing to elect. The epoch guard above already
-      // drops a stale timer task, but this states the invariant directly and
-      // covers any future caller that does not come through the timer.
-      if (role == ServerRole.LEADER) return;
-      if (!currentConfiguration.containsKey(config.selfId())) {
-        resetElectionTimer();
-        return;
-      }
-      if (majority() == 1) {
-        role = ServerRole.CANDIDATE;
-        currentLeaderId = null;
-        long newTerm = store.getCurrentTerm() + 1;
-        store.setTermAndVote(newTerm, config.selfId());
-        metrics.electionStarted();
-        becomeLeaderLocked();
-        return;
-      }
-
-      long proposedTerm = store.getCurrentTerm() + 1;
-      PreVoteRequest preVoteRequest =
-          PreVoteRequest.newBuilder()
-              .setTerm(proposedTerm)
-              .setCandidateId(config.selfId())
-              .setLastLogIndex(store.getLastLogIndex())
-              .setLastLogTerm(store.getLastLogTerm())
-              .build();
-
-      // Who granted, not how many: during a configuration change the question is
-      // whether a majority of C_old AND a majority of C_new did (see Quorum), and no
-      // count over the union can answer that.
-      java.util.Set<String> preVotesGranted = ConcurrentHashMap.newKeySet();
-      preVotesGranted.add(config.selfId());
-      // Issue #3: one latch per round, so the quorum threshold converts into an election
-      // exactly once no matter how many grants cross it. Scoped to the round rather than
-      // to the node -- a later round must be free to decide again.
-      AtomicBoolean roundDecided = new AtomicBoolean(false);
-      try {
-        // §4.2.1: solicit (Pre)Votes only from voting members -- never
-        // from learners, which do not participate in elections.
-        for (String peerId : votingPeerIdsExcludingSelf()) {
-          RaftTransport peer = peerTransports.get(peerId);
-          if (peer == null) continue;
-          peer.preVote(preVoteRequest)
-              .whenComplete(
-                  (response, t) -> {
-                    if (t == null) {
-                      handlePreVoteResponse(
-                          proposedTerm, peerId, response, preVotesGranted, roundDecided);
-                    } else {
-                      log("PreVote RPC failed", t);
-                    }
-                  });
-        }
-      } catch (RuntimeException e) {
-        // A SYNCHRONOUS failure here (e.g. lazy peer-channel/TLS-context construction
-        // throwing, rather than the RPC itself failing asynchronously above) used to
-        // propagate straight out of this method — which is the Runnable passed to
-        // scheduler.schedule(). ScheduledExecutorService swallows an uncaught exception
-        // from a scheduled task completely silently: no log, no retry, nothing. The
-        // node would log its one "starting as FOLLOWER" line and then go dark forever,
-        // since resetElectionTimer() below — the only thing that schedules the NEXT
-        // election attempt — would never run either. Confirmed the hard way: a live
-        // 3-node cluster went silent immediately after boot with zero further raft
-        // logging, even at DEBUG, until this was found by reading the source directly.
-        log("startElection() failed to reach peers, will retry: " + e);
-      }
-      resetElectionTimer();
+      state.onElectionTimeout();
     } finally {
       lock.unlock();
     }
   }
 
   /**
-   * Counts one PreVote reply and, when the round reaches quorum, converts it into a real election
-   * -- exactly once per round (issue #3).
+   * Becomes a candidate for {@code newTerm} (§5.2): see {@link CandidateState}.
    *
-   * <p>The latch is what makes "exactly once" true by construction rather than by consequence. The
-   * two term comparisons here and in {@link #startRealElection} also happen to swallow a late
-   * second grant, but only because the first one moved {@code currentTerm}: that is a side effect
-   * of another guard, not a statement of this rule, and it stops holding the moment a caller
-   * reaches quorum without bumping the term. Without the latch the node reproduced the
-   * two-elections-in-52-ms shape from the issue -- a check-then-act with no atomic transition,
-   * where every grant that crossed the threshold campaigned for whatever term was next when it
-   * happened to arrive.
-   */
-  private void handlePreVoteResponse(
-      long proposedTerm,
-      String peerId,
-      PreVoteResponse response,
-      java.util.Set<String> preVotesGranted,
-      AtomicBoolean roundDecided) {
-    lock.lock();
-    try {
-      if (store.getCurrentTerm() + 1 != proposedTerm) {
-        return;
-      }
-      if (!response.getVoteGranted()) {
-        return;
-      }
-      preVotesGranted.add(peerId);
-      if (!Quorum.reached(preVotesGranted, currentConfiguration, oldConfiguration)) {
-        return;
-      }
-      // The round is consumed here, not by whatever startRealElection does with it.
-      if (!roundDecided.compareAndSet(false, true)) return;
-      startRealElection(proposedTerm);
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  private void startRealElection(long newTerm) {
-    startRealElection(newTerm, false);
-  }
-
-  /**
    * @param leadershipTransfer true only when the incumbent leader told us to campaign via
    *     TimeoutNow (§3.10). Marks the outgoing RequestVote RPCs so voters skip their stickiness
    *     check -- see {@link #handleRequestVote}.
    */
-  private void startRealElection(long newTerm, boolean leadershipTransfer) {
+  void startRealElection(long newTerm, boolean leadershipTransfer) {
     // v119: two independent ways in, both of which can arrive late.
     //
-    //  * role == LEADER -- we already won a term; bumping it now would discard
-    //    our own no-op and every client entry accepted since, all uncommitted,
-    //    for nothing.
+    //  * a leader may not campaign (RoleState#mayCampaign) -- it already won a term;
+    //    bumping it now would discard its own no-op and every client entry accepted
+    //    since, all uncommitted, for nothing.
     //  * newTerm <= currentTerm -- a grant from a PreVote round that has already
     //    been decided (or superseded). Since proposedTerm is always
     //    currentTerm + 1 at the time the round starts, this single comparison
     //    marks the round consumed: the first grant to cross the threshold moves
     //    currentTerm to newTerm, and every later grant of that round fails here.
     //    No separate round-ID bookkeeping is needed.
-    if (role == ServerRole.LEADER || newTerm <= store.getCurrentTerm()) return;
-    role = ServerRole.CANDIDATE;
-    currentLeaderId = null;
-    store.setTermAndVote(newTerm, config.selfId());
-    metrics.electionStarted();
-    log("PreVote succeeded -> starting election for term " + newTerm);
-
-    resetElectionTimer();
-
-    RequestVoteRequest request =
-        RequestVoteRequest.newBuilder()
-            .setTerm(newTerm)
-            .setCandidateId(config.selfId())
-            .setLastLogIndex(store.getLastLogIndex())
-            .setLastLogTerm(store.getLastLogTerm())
-            .setLeadershipTransfer(leadershipTransfer)
-            .build();
-
-    java.util.Set<String> votesGranted = ConcurrentHashMap.newKeySet();
-    votesGranted.add(config.selfId());
-    // §4.2.1: request votes only from voting members, never from learners.
-    for (String peerId : votingPeerIdsExcludingSelf()) {
-      RaftTransport peer = peerTransports.get(peerId);
-      if (peer == null) continue;
-      peer.requestVote(request)
-          .whenComplete(
-              (response, t) -> {
-                if (t == null) handleRequestVoteResponse(newTerm, peerId, response, votesGranted);
-              });
-    }
-  }
-
-  private void handleRequestVoteResponse(
-      long electionTerm,
-      String peerId,
-      RequestVoteResponse response,
-      java.util.Set<String> votesGranted) {
-    lock.lock();
-    try {
-      if (response.getTerm() > store.getCurrentTerm()) {
-        becomeFollowerLocked(response.getTerm());
-        return;
-      }
-      if (role != ServerRole.CANDIDATE || store.getCurrentTerm() != electionTerm) {
-        return; // stale response from an election we've since left
-      }
-      if (response.getVoteGranted()) {
-        votesGranted.add(peerId);
-        // §6: a majority of C_new and, while a change is in flight, of C_old as well.
-        // This compared a count over the union against the larger of the two
-        // majorities, which three servers of C_new satisfy with no vote from C_old.
-        if (Quorum.reached(votesGranted, currentConfiguration, oldConfiguration)) {
-          becomeLeaderLocked();
-        }
-      }
-    } finally {
-      lock.unlock();
-    }
+    if (!state.mayCampaign() || newTerm <= store.getCurrentTerm()) return;
+    transitionTo(
+        new CandidateState(this, newTerm, leadershipTransfer), () -> currentLeaderId = null);
   }
 
   /**
-   * Becoming leader right away sends an empty AppendEntries (heartbeat) to every server, before any
-   * of them can time out and start a competing election (§5.2).
+   * Takes office for the current term (§5.2). What a leader does from here on is {@link
+   * LeaderState}'s; this only swaps the role and stops the election timer.
    */
-  private void becomeLeaderLocked() {
-    role = ServerRole.LEADER;
-    currentLeaderId = config.selfId();
-    metrics.electionWon();
-    log("elected LEADER for term " + store.getCurrentTerm());
-    // v119: cancel(false) cannot stop an election task that is already running
-    // and merely waiting for this lock. Moving the epoch makes such a task abort
-    // when it finally gets in. Without this, a task scheduled a moment before we
-    // won would proceed to run a full PreVote round for term+1 and unseat us.
-    electionEpoch.incrementAndGet();
-    if (electionTimer != null) electionTimer.cancel(false);
-    if (heartbeatTask != null) heartbeatTask.cancel(false);
-    // Acknowledgements from an earlier term of ours say nothing about this one.
-    peerLastAckMs.clear();
-
-    // §10.2.1: everything already in our log was written durably as a
-    // follower/candidate, so our own disk match starts there.
-    leaderDiskMatchIndex.set(store.getLastLogIndex());
-
-    // §8: commit a blank no-op entry for our new term right away. Until
-    // an entry from our own term has committed, we can't be sure which
-    // older entries are actually committed yet, even though Leader
-    // Completeness guarantees we already have them in our log.
-    long noOpIndex = store.getLastLogIndex() + 1;
-    leaderNoOpIndex = noOpIndex;
-    long leaderTerm = store.getCurrentTerm();
-    LogEntry noOp =
-        LogEntry.newBuilder()
-            .setIndex(noOpIndex)
-            .setTerm(leaderTerm)
-            .setCommand(ByteString.EMPTY)
-            .build();
-    store
-        .appendEntriesDeferSync(List.of(noOp))
-        .thenRun(() -> onLeaderDiskSyncComplete(noOpIndex, leaderTerm));
-
-    long lastLogIndex = store.getLastLogIndex();
-    for (String peerId : peerTransports.keySet()) {
-      nextIndex.put(peerId, lastLogIndex + 1);
-      matchIndex.put(peerId, 0L);
-    }
-
-    heartbeatTask =
-        scheduler.scheduleWithFixedDelay(
-            this::sendHeartbeats, 0, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS);
-  }
-
-  private void sendHeartbeats() {
-    lock.lock();
-    try {
-      if (role != ServerRole.LEADER) return;
-      for (String peerId : peerTransports.keySet()) {
-        replicateTo(peerId);
-      }
-      handWitnessLeadershipOnLocked();
-      logReplicationStatus();
-    } finally {
-      lock.unlock();
-    }
+  void becomeLeaderLocked() {
+    LeaderState leader = new LeaderState(this);
+    transitionTo(
+        leader,
+        () -> {
+          currentLeaderId = config.selfId();
+          metrics.electionWon();
+          log("elected LEADER for term " + store.getCurrentTerm());
+          // v119: cancel(false) cannot stop an election task that is already running
+          // and merely waiting for this lock. Moving the epoch makes such a task abort
+          // when it finally gets in. Without this, a task scheduled a moment before we
+          // won would proceed to run a full PreVote round for term+1 and unseat us.
+          electionEpoch.incrementAndGet();
+          if (electionTimer != null) electionTimer.cancel(false);
+        });
   }
 
   /**
-   * v101 — every {@value #REPLICATION_STATUS_INTERVAL_MS} ms the leader states, for each member it
-   * is responsible for, how far it has actually got. This is the line that was missing when a
-   * follower sat at a stale index for hours: from the outside the cluster looked healthy (writes
-   * committed on the remaining majority) while a third of the nodes silently received nothing.
-   *
-   * <p>Members with a transport are listed with match/next index; members of the configuration
-   * WITHOUT a transport are called out separately — that is a defect, not a lag. A peer whose
-   * matchIndex trails the leader's last log index is flagged.
+   * Makes {@code next} this server's role: the old role's {@link RoleState#exit()}, then {@code
+   * between} (may be {@code null}), then the new role's {@link RoleState#enter()}. The new role is
+   * in place before it enters, so whatever {@code enter()} triggers -- a storage callback that runs
+   * at once, say -- already finds it. Caller must hold {@code lock}.
    */
-  private void logReplicationStatus() {
-    long now = System.currentTimeMillis();
-    if (now - lastReplicationStatusLogMs < REPLICATION_STATUS_INTERVAL_MS) return;
-    lastReplicationStatusLogMs = now;
-
-    long lastLogIndex = store.getLastLogIndex();
-    StringBuilder sb =
-        new StringBuilder("replication: lastLogIndex=")
-            .append(lastLogIndex)
-            .append(" commitIndex=")
-            .append(commitIndex.get());
-
-    java.util.Set<String> published = new java.util.LinkedHashSet<>();
-    for (Map.Entry<String, String> member : currentConfiguration.entrySet()) {
-      String id = member.getKey();
-      if (id.equals(config.selfId())) continue;
-      appendPeerStatus(sb, id, lastLogIndex, "voter");
-      publishPeerMetrics(id, "voter");
-      published.add(id);
+  void transitionTo(RoleState next, Runnable between) {
+    RoleState previous = state;
+    if (previous != next) {
+      previous.exit();
     }
-    for (Map.Entry<String, String> learner : currentLearners.entrySet()) {
-      appendPeerStatus(sb, learner.getKey(), lastLogIndex, "learner");
-      publishPeerMetrics(learner.getKey(), "learner");
-      published.add(learner.getKey());
+    state = next;
+    if (between != null) {
+      between.run();
     }
-    // Everything not just published has left the configuration. Done here rather than
-    // where nodes are removed, so no removal path can forget it and leave a series
-    // claiming the leader still replicates to a node it does not.
-    metrics.forgetPeersExcept(published);
-    log(sb.toString());
-  }
-
-  /**
-   * The same per-peer facts the line above prints, as metrics.
-   *
-   * <p>The log line has been the only way to see the live configuration from outside, and a log
-   * line is not an interface -- reading it means an SSH session and a parser coupled to a format
-   * nobody declared stable. The series carry the peer id and its role, so on a leader the set of
-   * series is the configuration itself.
-   */
-  private void publishPeerMetrics(String peerId, String role) {
-    if (!peerTransports.containsKey(peerId)) {
-      // No transport means this node has never been replicated to -- a defect the
-      // line above calls out. Publishing a match index for it would dress that up
-      // as mere lag.
-      return;
+    if (previous != next) {
+      next.enter();
     }
-    Long lastAck = peerLastAckMs.get(peerId);
-    metrics.peerReplication(
-        peerId,
-        role,
-        matchIndex.getOrDefault(peerId, 0L),
-        lastAck == null ? -1L : nowMs() - lastAck);
-  }
-
-  private void appendPeerStatus(StringBuilder sb, String id, long lastLogIndex, String role) {
-    sb.append(" | ").append(id).append('(').append(role).append(')');
-    if (!peerTransports.containsKey(id)) {
-      sb.append(" NO-TRANSPORT!"); // never replicated to — a defect
-      return;
-    }
-    long match = matchIndex.getOrDefault(id, 0L);
-    long next = nextIndex.getOrDefault(id, 1L);
-    int inflight = peerInflight.getOrDefault(id, 0);
-    Long lastAck = peerLastAckMs.get(id);
-    sb.append(" match=")
-        .append(match)
-        .append(" next=")
-        .append(next)
-        .append(" inflight=")
-        .append(inflight)
-        .append(" lastAck=")
-        .append(lastAck == null ? "never" : (nowMs() - lastAck) + "ms");
-    if (match < lastLogIndex) sb.append(" LAGGING");
-    String failure = peerLastFailure.get(id);
-    if (failure != null) sb.append(" lastError=").append(failure);
   }
 
   /** One line per peer per {@value #FAILURE_LOG_THROTTLE_MS} ms — enough to see it, not a flood. */
-  private void logThrottled(String peerId, String message) {
+  void logThrottled(String peerId, String message) {
     long now = System.currentTimeMillis();
     Long last = peerLastFailureLogMs.get(peerId);
     if (last != null && now - last < FAILURE_LOG_THROTTLE_MS) return;
@@ -903,31 +584,26 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /**
    * Steps down to follower, whether because we just learned of a higher term, some other server has
    * already established itself as leader for our current term (§5.2), or we just finished
-   * committing a configuration that removed us from the cluster (§6).
+   * committing a configuration that removed us from the cluster (§6). What a leader gives up on the
+   * way is in {@link LeaderState#exit()}. A follower that only learns a higher term stays the same
+   * {@link FollowerState}.
+   *
+   * @return the follower this server now is
    */
-  private void becomeFollowerLocked(long newTerm) {
-    ServerRole previousRole = role;
+  FollowerState becomeFollowerLocked(long newTerm) {
+    RoleState previous = state;
+    ServerRole previousRole = previous.role();
     long previousTerm = store.getCurrentTerm();
     if (newTerm > store.getCurrentTerm()) {
       store.setTermAndVote(newTerm, null);
     }
-    if (role == ServerRole.LEADER && heartbeatTask != null) {
-      heartbeatTask.cancel(false);
-    }
-    leaderTransferTarget = null;
-    leaderTransferResult = null;
-    leaderTransferSent = false;
-    if (leaderTransferTimeout != null) {
-      leaderTransferTimeout.cancel(false);
-      leaderTransferTimeout = null;
-    }
-    for (ReadBarrier rb : pendingReadBarriers) {
-      rb.future.completeExceptionally(new NotLeaderException(null));
-    }
-    pendingReadBarriers.clear();
-    failUncommittedClientRequestsLocked();
-    if (previousRole == ServerRole.LEADER) {
-      tellLeadershipLostLocked();
+    FollowerState follower = previous.asFollower();
+    if (follower == null) {
+      follower = new FollowerState(this);
+      // The leader's exit runs here, while it is still the role -- as before the split, the
+      // state machines hear of the lost leadership before anybody can see this node as a
+      // follower.
+      previous.exit();
     }
     // oldConfiguration is NOT cleared here. It mirrors the latest configuration entry in the
     // log, and stepping down does not change the log: a server that is in C_old,new stays in
@@ -947,8 +623,12 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
               + " -> FOLLOWER term "
               + store.getCurrentTerm());
     }
-    role = ServerRole.FOLLOWER;
+    state = follower;
+    if (follower != previous) {
+      follower.enter();
+    }
     resetElectionTimer();
+    return follower;
   }
 
   /**
@@ -965,7 +645,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * <p>Entries at or below commitIndex are left alone. They are committed, they are ours, and the
    * apply loop that may be running further up this very call stack answers them.
    */
-  private void failUncommittedClientRequestsLocked() {
+  void failUncommittedClientRequestsLocked() {
     if (pendingClientRequests.isEmpty()) return;
     long committed = commitIndex.get();
     pendingClientRequests
@@ -1011,7 +691,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
                 + currentLeaderId
                 + " still active"
                 + ", sinceLeaderContact="
-                + (role == ServerRole.LEADER ? "self" : (nowMs() - lastLeaderContactMs) + "ms")
+                + state.sinceLeaderContact()
                 + "), term not adopted");
         return RequestVoteResponse.newBuilder().setTerm(currentTerm).setVoteGranted(false).build();
       }
@@ -1087,23 +767,16 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /**
    * Leader stickiness: returns true if this server has heard from a valid leader recently enough
    * that it should refuse to grant (Pre)Votes. This prevents a candidate from disrupting a
-   * functioning cluster -- especially a partitioned node whose term inflated while isolated.
+   * functioning cluster -- especially a partitioned node whose term inflated while isolated. The
+   * answer is the role's ({@link RoleState#hasLeaderContact()}): a leader has contact with itself.
    *
-   * <p>v122: a LEADER counts as having contact -- with itself. {@code lastLeaderContactMs} is only
-   * ever written by {@link #handleAppendEntries}, which a leader never receives, so its value is
-   * frozen at whatever it was before this node won its term: seconds, or days, old. Stickiness was
-   * therefore permanently false on exactly the one node whose refusal matters most. With three
-   * voters, quorum is two and the candidate counts itself, so the leader's grant alone was enough
-   * to unseat it -- which is why every restart of any voter took the leadership (issue #2),
-   * deterministically rather than by chance.
+   * <p>v122: before a leader counted as having contact, {@code lastLeaderContactMs} -- only ever
+   * written by {@link #handleAppendEntries}, which a leader never receives -- read as frozen on the
+   * leader, stickiness was permanently false on exactly the one node whose refusal matters most,
+   * and the leader's grant alone was enough to unseat it (issue #2).
    */
   private boolean hasLeaderStickiness() {
-    // Without this line a LEADER fell through to the timestamp below -- which
-    // handleAppendEntries never writes on a leader, so it read as "no leader contact since
-    // 1970" and the incumbent granted the vote that unseated it. That was issue #2, and it
-    // was the half of the defect that decided whether the restarting node won.
-    if (role == ServerRole.LEADER) return true;
-    return nowMs() - lastLeaderContactMs < ELECTION_TIMEOUT_MIN_MS;
+    return state.hasLeaderContact();
   }
 
   @Override
@@ -1133,9 +806,9 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
               + ", stickiness="
               + sticky
               + ", role="
-              + role
+              + state.role()
               + ", sinceLeaderContact="
-              + (role == ServerRole.LEADER ? "self" : (nowMs() - lastLeaderContactMs) + "ms")
+              + state.sinceLeaderContact()
               + ")");
       return PreVoteResponse.newBuilder().setTerm(currentTerm).setVoteGranted(grant).build();
     } finally {
@@ -1148,9 +821,9 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // ------------------------------------------------------------------
 
   /**
-   * AppendEntries receiver logic (§5.3): rejects stale or mismatched requests, resolves conflicts
-   * in favor of the leader's log, appends whatever's new (tracking configuration entries as it
-   * goes, §6), and advances commitIndex when the leader says it's safe to.
+   * AppendEntries receiver logic (§5.3): rejects requests of a stale leader, makes this server a
+   * follower of the sender if it is not one already, and hands the request to {@link
+   * FollowerState#handleAppendEntries}.
    */
   public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
     lock.lock();
@@ -1169,121 +842,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       // A request with term >= currentTerm proves a legitimate leader
       // is active, so we recognize it and become/stay a follower,
       // resetting our own timer either way.
-      if (request.getTerm() > currentTerm || role != ServerRole.FOLLOWER) {
-        becomeFollowerLocked(request.getTerm());
+      FollowerState follower = state.asFollower();
+      if (request.getTerm() > currentTerm || follower == null) {
+        follower = becomeFollowerLocked(request.getTerm());
       }
-      currentTerm = store.getCurrentTerm();
-      currentLeaderId = request.getLeaderId();
-      resetElectionTimer();
-      // NOTE (v105): lastLeaderContactMs is deliberately NOT set here. It used to be — and
-      // that made "leader contact" mean "bytes arrived", not "AppendEntries was actually
-      // processed". A node that threw an exception on every AppendEntries (the truncateFrom
-      // bug, v104) therefore reported healthy readiness while replicating nothing at all,
-      // for hours. Contact is now recorded only on the paths that produce a response — the
-      // consistency-check rejection below, and the successful append at the end.
-
-      // Rule 2: our log must actually have an entry at prevLogIndex
-      // whose term matches, or we can't safely accept what follows it.
-      // getTermAt also resolves correctly if prevLogIndex happens to
-      // be exactly our snapshot boundary (§7), where the entry itself
-      // no longer physically exists but its term is still known.
-      //
-      // A prevLogIndex BEFORE that boundary is not checked at all, and must not be: the
-      // entry is inside our snapshot, so it was applied and therefore committed, and a
-      // leader holds every committed entry (Leader Completeness) -- what it has there is
-      // what we folded in. Asking the store instead finds no term, and that refusal sent
-      // the leader back to its own snapshot, which we acknowledge without installing
-      // because ours is newer, which brought the same prevLogIndex again: a follower
-      // whose snapshot ended one entry after the leader's gained nothing for four
-      // minutes (Pi rack, 2026-11-30). The loop below already skips such entries.
-      if (request.getPrevLogIndex() > 0 && request.getPrevLogIndex() >= store.getSnapshotIndex()) {
-        long prevTerm = store.getTermAt(request.getPrevLogIndex());
-        if (prevTerm < 0 || prevTerm != request.getPrevLogTerm()) {
-          // A rejection IS healthy contact: we answered, and the leader will back off
-          // and retry from further back (§5.3).
-          lastLeaderContactMs = nowMs();
-          // v118: tell the leader how far our log actually reaches. A wiped peer reports 0,
-          // so the leader can drop nextIndex to 1 (<= snapshotIndex) and switch to
-          // InstallSnapshot in a single round instead of pinning at a stale matchIndex.
-          return AppendEntriesResponse.newBuilder()
-              .setTerm(currentTerm)
-              .setSuccess(false)
-              .setConflictLastLogIndex(store.getLastLogIndex())
-              .build();
-        }
-      }
-
-      // Rules 3 & 4: overwrite anything that conflicts with the
-      // leader's version, then append whatever we don't already have.
-      // If a truncation reaches back far enough to discard the entry
-      // our cached configuration came from, we'll need to recompute
-      // it afterwards -- unless one of the newly appended entries
-      // supersedes it directly first.
-      long snapshotIndex = store.getSnapshotIndex();
-      long lastNewIndex = request.getPrevLogIndex();
-      List<LogEntry> toAppend = new ArrayList<>();
-      boolean configurationMayBeStale = false;
-      for (LogEntry entry : request.getEntriesList()) {
-        if (entry.getIndex() <= snapshotIndex) {
-          // Already folded into our snapshot and therefore
-          // already committed -- by the log matching property
-          // this must agree with what the leader is offering, so
-          // there's nothing left to check or store here.
-          lastNewIndex = entry.getIndex();
-          continue;
-        }
-        LogEntry existing = store.getLogEntry(entry.getIndex());
-        if (existing != null && existing.getTerm() != entry.getTerm()) {
-          store.truncateFrom(entry.getIndex());
-          existing = null;
-          if (entry.getIndex() <= currentConfigurationIndex) {
-            configurationMayBeStale = true;
-          }
-        }
-        if (existing == null) {
-          toAppend.add(entry);
-        }
-        lastNewIndex = entry.getIndex();
-      }
-      if (!toAppend.isEmpty()) {
-        store.appendEntries(toAppend);
-        for (LogEntry entry : toAppend) {
-          if (entry.hasConfiguration()) {
-            applyConfigurationLocked(entry.getIndex(), entry.getConfiguration());
-            configurationMayBeStale = false; // superseded directly, no rescan needed
-          }
-        }
-      }
-      if (configurationMayBeStale) {
-        recomputeEffectiveConfiguration();
-      }
-
-      // Rule 5: pull commitIndex forward to whatever the leader says
-      // is safe, capped at the last entry we actually just stored.
-      //
-      // v116: record what the leader says is committed BEFORE applying. During a chunked
-      // catch-up this batch may carry only part of what the leader has committed, so
-      // commitIndex below is capped at lastNewIndex while leaderCommit runs ahead.
-      // maybeTakeSnapshotLocked() (reached from applyCommittedEntries) gates on
-      // appliedIndex() >= leaderCommitSeen() to refuse compaction mid-catch-up -- but only
-      // if leaderCommitSeen already reflects the leader's true commit. Left below the apply
-      // call, leaderCommitSeen() would still read the capped commitIndex during a partial
-      // batch and the gate would be blind. This assignment is monotonic (max), so recording
-      // it a few statements earlier changes nothing an outside observer can see.
-      leaderCommitSeen = Math.max(leaderCommitSeen, request.getLeaderCommit());
-      //
-      // Only ever forwards. lastNewIndex is where THIS request ends, and a request can
-      // end below what we have already committed: a leader that lost track of us starts
-      // again from the beginning of its log, and its first batch then stops short of our
-      // commitIndex while its leaderCommit lies beyond it.
-      long newCommitIndex = Math.min(request.getLeaderCommit(), lastNewIndex);
-      if (newCommitIndex > commitIndex.get()) {
-        commitIndex.set(newCommitIndex);
-        applyCommittedEntries();
-      }
-
-      lastLeaderContactMs = nowMs();
-      return AppendEntriesResponse.newBuilder().setTerm(currentTerm).setSuccess(true).build();
+      return follower.handleAppendEntries(request);
     } finally {
       lock.unlock();
     }
@@ -1294,11 +857,9 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // ------------------------------------------------------------------
 
   /**
-   * InstallSnapshot receiver logic (§7, Figure 13): the leader splits its snapshot into chunks and
-   * sends one per RPC. Each chunk carries an {@code offset} and a {@code done} flag. The follower
-   * buffers incoming chunks; when the final chunk arrives ({@code done=true}) it reassembles the
-   * full snapshot, restores the state machine, and discards every log entry at or before {@code
-   * lastIncludedIndex}.
+   * InstallSnapshot receiver logic (§7, Figure 13): rejects a stale leader, makes this server a
+   * follower of the sender if it is not one already, and hands the chunk to {@link
+   * FollowerState#handleInstallSnapshot}.
    */
   public InstallSnapshotResponse handleInstallSnapshot(InstallSnapshotRequest request) {
     lock.lock();
@@ -1308,92 +869,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       if (request.getTerm() < currentTerm) {
         return InstallSnapshotResponse.newBuilder().setTerm(currentTerm).build();
       }
-      if (request.getTerm() > currentTerm || role != ServerRole.FOLLOWER) {
-        becomeFollowerLocked(request.getTerm());
+      FollowerState follower = state.asFollower();
+      if (request.getTerm() > currentTerm || follower == null) {
+        follower = becomeFollowerLocked(request.getTerm());
       }
-      currentTerm = store.getCurrentTerm();
-      currentLeaderId = request.getLeaderId();
-      lastLeaderContactMs = nowMs();
-      resetElectionTimer();
-
-      if (request.getLastIncludedIndex() <= store.getSnapshotIndex()) {
-        return InstallSnapshotResponse.newBuilder().setTerm(currentTerm).build();
-      }
-      // A snapshot that ends at or below what we have applied has nothing for us, and
-      // installing it would be worse than useless: the state machine would be replaced by
-      // the state as of lastIncludedIndex while lastApplied stayed where it is, so the
-      // entries in between would be gone from the state and never applied again. Being
-      // behind our own snapshot (the check above) is not the only way to be covered --
-      // a leader sends a snapshot whenever its nextIndex for us falls to its snapshot
-      // boundary, which one failed AppendEntries right after its election is enough for
-      // (matchIndex is still 0 then), however current we are. Everything up to
-      // lastApplied is committed, so by Log Matching we hold what the snapshot holds;
-      // acknowledging lets the leader move on to the entries after it.
-      if (request.getLastIncludedIndex() <= lastApplied.get()) {
-        discardSnapshotReceiverLocked();
-        return InstallSnapshotResponse.newBuilder().setTerm(currentTerm).build();
-      }
-
-      // Start afresh on offset 0 or when the snapshot identity changes.
-      if (request.getOffset() == 0
-          || snapshotReceiver == null
-          || snapshotReceiver.lastIncludedIndex != request.getLastIncludedIndex()) {
-        discardSnapshotReceiverLocked();
-        snapshotReceiver =
-            new SnapshotReceiver(request.getLastIncludedIndex(), request.getLastIncludedTerm());
-      }
-
-      if (request.getOffset() != snapshotReceiver.expectedOffset) {
-        discardSnapshotReceiverLocked();
-        return InstallSnapshotResponse.newBuilder().setTerm(currentTerm).build();
-      }
-
-      SnapshotReceiver receiver = snapshotReceiver;
-      try {
-        // Straight to the storage backend's file. The only thing buffered is the
-        // few bytes of configuration and session table that follow the payload.
-        receiver.accept(request.getData());
-        metrics.snapshotChunkReceived();
-
-        if (request.getDone()) {
-          snapshotReceiver = null;
-          byte[] sessionData = receiver.commit();
-          restoreStateMachineFromStoredSnapshot();
-          // The table belongs to the same index as the state it sits beside.
-          // Keeping our own would pair the leader's state with our older idea of
-          // which commands produced it.
-          clientSessions.restore(sessionData);
-
-          if (receiver.lastIncludedIndex > commitIndex.get()) {
-            commitIndex.set(receiver.lastIncludedIndex);
-          }
-          lastApplied.set(Math.max(lastApplied.get(), receiver.lastIncludedIndex));
-          recomputeEffectiveConfiguration();
-
-          metrics.snapshotInstalled();
-          log(
-              "installed snapshot through index "
-                  + receiver.lastIncludedIndex
-                  + " (term "
-                  + receiver.lastIncludedTerm
-                  + ") from "
-                  + request.getLeaderId());
-        }
-      } catch (IOException e) {
-        // Nothing was committed: the stored snapshot and the log are as they were.
-        // Failing the RPC makes the leader send this chunk again, which no longer
-        // matches and so restarts the transfer from the beginning.
-        discardSnapshotReceiverLocked();
-        receiver.close();
-        throw new UncheckedIOException(
-            "could not store snapshot chunk at offset "
-                + request.getOffset()
-                + " of snapshot "
-                + request.getLastIncludedIndex(),
-            e);
-      }
-
-      return InstallSnapshotResponse.newBuilder().setTerm(currentTerm).build();
+      return follower.handleInstallSnapshot(request);
     } finally {
       lock.unlock();
     }
@@ -1404,128 +884,12 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // ------------------------------------------------------------------
 
   /**
-   * Sends a follower whatever log entries it's missing, or an empty AppendEntries as a plain
-   * heartbeat if it's already caught up (§5.3). This is also how a brand-new member added via
-   * {@link #addServer} catches up: it starts with an empty log, so the very first AppendEntries it
-   * receives offers it the entire log from index 1.
-   */
-  private void replicateTo(String peerId) {
-    RaftTransport transport = peerTransports.get(peerId);
-    if (transport == null) {
-      // A configured member with no transport is replicated to by NOBODY — it will
-      // never receive an entry again. That must not be silent (v101).
-      logThrottled(peerId, "no transport for this peer — it is NOT being replicated to");
-      return;
-    }
-    long peerNextIndex = nextIndex.getOrDefault(peerId, 1L);
-    long snapshotIndex = store.getSnapshotIndex();
-    if (peerNextIndex <= snapshotIndex) {
-      sendInstallSnapshot(peerId, transport);
-      return;
-    }
-
-    // §10.2.2: skip if we've already hit the pipelining limit.
-    int inflight = peerInflight.getOrDefault(peerId, 0);
-    if (inflight >= MAX_INFLIGHT_APPENDS) {
-      return;
-    }
-
-    long currentTerm = store.getCurrentTerm();
-    long sentAtMs = nowMs();
-    long sequence = ++appendEntriesSent;
-    long prevLogIndex = peerNextIndex - 1;
-    long prevLogTerm = Math.max(0, store.getTermAt(prevLogIndex));
-
-    // §10.2.2: collect entries up to MAX_BATCH_BYTES so a single
-    // large batch doesn't starve heartbeats.
-    long lastLogIndex = store.getLastLogIndex();
-    List<LogEntry> entries = new ArrayList<>();
-    int batchBytes = 0;
-    for (long i = peerNextIndex; i <= lastLogIndex; i++) {
-      LogEntry entry = store.getLogEntry(i);
-      int entrySize = entry.getSerializedSize();
-      if (!entries.isEmpty() && batchBytes + entrySize > MAX_BATCH_BYTES) {
-        break;
-      }
-      entries.add(entry);
-      batchBytes += entrySize;
-    }
-    if (!entries.isEmpty()) {
-      metrics.replicationSent(entries.size());
-    }
-
-    AppendEntriesRequest request =
-        AppendEntriesRequest.newBuilder()
-            .setTerm(currentTerm)
-            .setLeaderId(config.selfId())
-            .setPrevLogIndex(prevLogIndex)
-            .setPrevLogTerm(prevLogTerm)
-            .addAllEntries(entries)
-            .setLeaderCommit(commitIndex.get())
-            .build();
-
-    long lastSentIndex =
-        entries.isEmpty() ? prevLogIndex : entries.get(entries.size() - 1).getIndex();
-
-    // §10.2.2: optimistically advance nextIndex for pipelining so
-    // the next replicateTo call can send subsequent entries without
-    // waiting for this RPC's acknowledgment.
-    if (!entries.isEmpty()) {
-      nextIndex.put(peerId, lastSentIndex + 1);
-    }
-    peerInflight.merge(peerId, 1, Integer::sum);
-
-    transport
-        .appendEntries(request)
-        .whenComplete(
-            (response, t) -> {
-              if (t != null) {
-                lock.lock();
-                try {
-                  peerInflight.merge(peerId, -1, Integer::sum);
-                  long confirmed = matchIndex.getOrDefault(peerId, 0L);
-                  nextIndex.put(peerId, Math.max(1, confirmed + 1));
-                  // v117: after enough consecutive transport failures, the cached channel is
-                  // presumed stuck (peer recreated, connection dead but not self-healing).
-                  // Discard it and build a fresh one — a new channel re-resolves DNS and
-                  // reconnects, which is what actually un-sticks a peer left at a stale index.
-                  int fails = peerConsecutiveFailures.merge(peerId, 1, Integer::sum);
-                  if (fails >= MAX_CONSECUTIVE_FAILURES_BEFORE_REBUILD
-                      && System.currentTimeMillis() - peerLastRebuildMs.getOrDefault(peerId, 0L)
-                          >= REBUILD_COOLDOWN_MS) {
-                    peerLastRebuildMs.put(peerId, System.currentTimeMillis());
-                    rebuildTransportLocked(peerId);
-                  }
-                } finally {
-                  lock.unlock();
-                }
-                metrics.replicationFailure();
-                // v101: a replication failure used to vanish here without a trace.
-                peerLastFailure.put(peerId, String.valueOf(t));
-                logThrottled(
-                    peerId,
-                    "AppendEntries fehlgeschlagen (prevLogIndex="
-                        + prevLogIndex
-                        + ", entries="
-                        + entries.size()
-                        + "): "
-                        + t);
-              } else {
-                peerConsecutiveFailures.put(peerId, 0); // the transport is healthy again
-                peerLastRebuildMs.remove(peerId);
-                handleAppendEntriesResponse(
-                    peerId, currentTerm, prevLogIndex, lastSentIndex, sentAtMs, sequence, response);
-              }
-            });
-  }
-
-  /**
    * Discards a peer's cached transport and builds a fresh one (§v117). A new channel performs a
    * fresh DNS resolution and a fresh connection, healing a channel stuck against a peer that has
    * been recreated. Caller must hold {@code lock}. No-op if the peer is no longer a replication
    * target (its address is gone from every configuration map).
    */
-  private void rebuildTransportLocked(String peerId) {
+  void rebuildTransportLocked(String peerId) {
     String address = addressOf(peerId);
     if (address == null) return;
     RaftTransport old = peerTransports.remove(peerId);
@@ -1557,290 +921,6 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return a;
   }
 
-  /**
-   * Sends the next chunk of this server's snapshot to a follower that needs entries we've already
-   * compacted away (§7, Figure 13). The snapshot is split into fixed-size chunks; one chunk is sent
-   * per heartbeat cycle. The transfer is tracked in {@link #snapshotTransfers} and progresses as
-   * each chunk is acknowledged by the follower.
-   */
-  private void sendInstallSnapshot(String peerId, RaftTransport transport) {
-    if (witness) {
-      // What a witness stores under the name of a snapshot is a compaction marker
-      // with no state in it. Installed on a data node it would replace that node's
-      // state with nothing. The peer needs a data node to catch up from.
-      logThrottled(
-          peerId,
-          peerId
-              + " is behind this witness's log (next index "
-              + nextIndex.getOrDefault(peerId, 1L)
-              + ", log starts after "
-              + store.getSnapshotIndex()
-              + "): a witness has no snapshot to send, "
-              + "the peer must catch up from a data node");
-      return;
-    }
-    SnapshotTransfer transfer = snapshotTransfers.get(peerId);
-
-    if (transfer != null && transfer.lastIncludedIndex < store.getSnapshotIndex()) {
-      snapshotTransfers.remove(peerId);
-      transfer = null;
-    }
-
-    if (transfer == null) {
-      RaftStorage.SnapshotMeta snapshot = store.getSnapshotMeta();
-      if (snapshot == null) {
-        return;
-      }
-      if (snapshot.dataLength > Integer.MAX_VALUE) {
-        logThrottled(
-            peerId,
-            "cannot send snapshot "
-                + snapshot.lastIncludedIndex
-                + " to "
-                + peerId
-                + ": its payload of "
-                + snapshot.dataLength
-                + " bytes exceeds the 2 GiB the "
-                + "InstallSnapshot stream can describe");
-        return;
-      }
-      transfer = new SnapshotTransfer(snapshot);
-      snapshotTransfers.put(peerId, transfer);
-    }
-
-    if (transfer.inFlight) {
-      return;
-    }
-
-    long offset = transfer.nextOffset;
-    int len = (int) Math.min(config.snapshotChunkSize(), transfer.totalLength - offset);
-    boolean done = (offset + len >= transfer.totalLength);
-    byte[] chunk;
-    try {
-      // One chunk in memory at a time, read from the backend's file at the offset
-      // it belongs to. The snapshot as a whole is never assembled.
-      chunk = transfer.read(store, offset, len);
-    } catch (IOException e) {
-      logThrottled(
-          peerId,
-          "could not read snapshot " + transfer.lastIncludedIndex + " for " + peerId + ": " + e);
-      snapshotTransfers.remove(peerId);
-      return;
-    }
-    if (chunk == null) {
-      // A newer snapshot replaced the one being sent. Start over with it next round.
-      snapshotTransfers.remove(peerId);
-      return;
-    }
-
-    long currentTerm = store.getCurrentTerm();
-    InstallSnapshotRequest request =
-        InstallSnapshotRequest.newBuilder()
-            .setTerm(currentTerm)
-            .setLeaderId(config.selfId())
-            .setLastIncludedIndex(transfer.lastIncludedIndex)
-            .setLastIncludedTerm(transfer.lastIncludedTerm)
-            .setOffset(offset)
-            .setData(com.google.protobuf.UnsafeByteOperations.unsafeWrap(chunk))
-            .setDone(done)
-            .build();
-
-    transfer.inFlight = true;
-    metrics.snapshotChunkSent();
-    SnapshotTransfer transferRef = transfer;
-    long newOffset = offset + len;
-
-    transport
-        .installSnapshot(request)
-        .whenComplete(
-            (response, t) -> {
-              if (t != null) {
-                lock.lock();
-                try {
-                  transferRef.inFlight = false;
-                } finally {
-                  lock.unlock();
-                }
-              } else {
-                handleSnapshotChunkResponse(
-                    peerId, currentTerm, transferRef, newOffset, done, response);
-              }
-            });
-  }
-
-  private void handleSnapshotChunkResponse(
-      String peerId,
-      long sentTerm,
-      SnapshotTransfer transfer,
-      long newOffset,
-      boolean wasFinal,
-      InstallSnapshotResponse response) {
-    lock.lock();
-    try {
-      transfer.inFlight = false;
-      if (response.getTerm() > store.getCurrentTerm()) {
-        becomeFollowerLocked(response.getTerm());
-        snapshotTransfers.remove(peerId);
-        return;
-      }
-      if (role != ServerRole.LEADER || store.getCurrentTerm() != sentTerm) {
-        snapshotTransfers.remove(peerId);
-        return;
-      }
-      if (wasFinal) {
-        snapshotTransfers.remove(peerId);
-        matchIndex.put(peerId, transfer.lastIncludedIndex);
-        nextIndex.put(peerId, transfer.lastIncludedIndex + 1);
-        advanceCommitIndex();
-      } else {
-        transfer.nextOffset = newOffset;
-      }
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  private void handleAppendEntriesResponse(
-      String peerId,
-      long sentTerm,
-      long prevLogIndex,
-      long lastSentIndex,
-      long sentAtMs,
-      long sequence,
-      AppendEntriesResponse response) {
-    lock.lock();
-    try {
-      peerInflight.merge(peerId, -1, Integer::sum);
-      if (response.getTerm() > store.getCurrentTerm()) {
-        becomeFollowerLocked(response.getTerm());
-        return;
-      }
-      if (role != ServerRole.LEADER || store.getCurrentTerm() != sentTerm) {
-        return;
-      }
-      if (response.getSuccess()) {
-        metrics.replicationSuccess();
-        // v105: the last error must not outlive the failure. It was still being printed
-        // in the replication status line for a peer that had long since recovered
-        // (match=348 lastAck=49ms lastError=UNAVAILABLE) — a diagnostic that lies is
-        // worse than none.
-        peerLastFailure.remove(peerId);
-        // §10.2.2: don't regress matchIndex if an older pipelined
-        // response arrives after a newer one already succeeded.
-        long currentMatch = matchIndex.getOrDefault(peerId, 0L);
-        if (lastSentIndex > currentMatch) {
-          matchIndex.put(peerId, lastSentIndex);
-        }
-        advanceCommitIndex();
-        peerLastAckMs.merge(peerId, sentAtMs, Math::max);
-        // §4.2.1: only a voting member's acknowledgement counts toward
-        // the leadership-confirmation majority behind a ReadIndex; a
-        // learner's ack must never help satisfy a read barrier.
-        if (isVotingMember(peerId)) {
-          // And only an answer to a request sent after the read arrived. An answer
-          // to an earlier heartbeat shows we led when the follower handled it, which
-          // was before the read; a successor may have been elected and committed a
-          // write in between, and the read would miss it (§6.4).
-          for (ReadBarrier rb : pendingReadBarriers) {
-            if (sequence > rb.sentBefore) rb.confirm(peerId);
-          }
-        }
-        checkReadBarriers();
-        if (peerId.equals(leaderTransferTarget)) {
-          checkTransferReadyLocked();
-        }
-        handWitnessLeadershipOnLocked();
-      } else {
-        metrics.replicationFailure();
-        // §10.2.2 + v118: a rejection proves the follower does NOT hold the entry at the
-        // prevLogIndex we sent, so any matchIndex we recorded at/above it is a lie. Normally
-        // impossible — but a wiped/rebuilt peer truncates its log back to 0 while the leader
-        // still holds its pre-wipe (high) matchIndex. Clamping nextIndex to matchIndex+1 then
-        // pins it above snapshotIndex forever and replicateTo never switches to InstallSnapshot
-        // (the "learner stuck at 0, leader silent" tail that outlives the v117 transport fix).
-        // Use the follower's reported last index to pull BOTH pointers down — monotonically,
-        // since a rejection can only ever reveal the follower has less than we assumed.
-        //
-        // Capped at prevLogIndex, the index the follower actually refused, so nextIndex
-        // always ends up below the one that just failed. The cap used to be lastSentIndex,
-        // which is the same thing only for an empty heartbeat. With entries in the request
-        // it lies at or above the old nextIndex, and a follower whose log is LONGER than
-        // ours and differs at prevLogIndex -- a deposed leader with a tail nobody else has
-        // -- reports a hint above it: nextIndex then never moved again and that follower
-        // was never repaired.
-        long hint = response.getConflictLastLogIndex();
-        matchIndex.merge(peerId, hint, (cur, h) -> Math.min(cur, h));
-        nextIndex.put(peerId, Math.max(1, Math.min(hint + 1, prevLogIndex)));
-        // Try the next index now rather than at the next heartbeat: each refusal moves
-        // one entry back, and at one step per heartbeat a long tail takes seconds. Handed
-        // to the scheduler so that a transport which answers on the calling thread cannot
-        // turn the walk back into recursion.
-        if (prevLogIndex > 0) {
-          try {
-            scheduler.execute(() -> retryReplicationTo(peerId, sentTerm));
-          } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
-            // nothing left to replicate to
-          }
-        }
-      }
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  /** Replicates to {@code peerId} again, if this node still leads the term it was leading. */
-  private void retryReplicationTo(String peerId, long term) {
-    lock.lock();
-    try {
-      if (role == ServerRole.LEADER && store.getCurrentTerm() == term) {
-        replicateTo(peerId);
-      }
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  /**
-   * §10.2.1: called (possibly from the storage sync thread) when the leader's own disk write has
-   * been durably fsynced. Advances the leader's match index and tries to commit.
-   */
-  private void onLeaderDiskSyncComplete(long syncedIndex, long expectedTerm) {
-    lock.lock();
-    try {
-      if (role != ServerRole.LEADER || store.getCurrentTerm() != expectedTerm) {
-        return;
-      }
-      leaderDiskMatchIndex.updateAndGet(prev -> Math.max(prev, syncedIndex));
-      advanceCommitIndex();
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  /**
-   * Looks for the highest index that is both replicated on a majority of the *current*
-   * configuration's servers and was created in our own current term, and moves commitIndex up to
-   * it. Entries from earlier terms only become committed indirectly, once a later entry that covers
-   * them commits -- never by counting their own replica count directly (§5.4.2). The majority
-   * required is recomputed from {@link #currentConfiguration} every time, since a reconfiguration
-   * can change it while entries are still being committed (§6).
-   */
-  private void advanceCommitIndex() {
-    long currentTerm = store.getCurrentTerm();
-    long lastLogIndex = store.getLastLogIndex();
-    for (long n = lastLogIndex; n > commitIndex.get(); n--) {
-      LogEntry entry = store.getLogEntry(n);
-      if (entry == null || entry.getTerm() != currentTerm) {
-        continue;
-      }
-      if (hasSeparateMajorities(id -> matchIndex.getOrDefault(id, 0L), n)) {
-        commitIndex.set(n);
-        applyCommittedEntries();
-        break;
-      }
-    }
-  }
-
   // ------------------------------------------------------------------
   // Applying committed entries
   // ------------------------------------------------------------------
@@ -1852,7 +932,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * wakes up any waiting client (§5.3, §6, §8). Finishes by checking whether enough new entries
    * have piled up since the last snapshot to take another one (§7).
    */
-  private void applyCommittedEntries() {
+  void applyCommittedEntries() {
     while (lastApplied.get() < commitIndex.get()) {
       long index = lastApplied.incrementAndGet();
       LogEntry entry = store.getLogEntry(index);
@@ -1866,7 +946,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
             cfg.getMembersList().stream()
                 .anyMatch(member -> member.getId().equals(config.selfId()));
         proposeFinalConfigurationLocked(index);
-        if (role == ServerRole.LEADER && !stillAMember && !isJoint) {
+        if (state.asLeader() != null && !stillAMember && !isJoint) {
           log("stepping down: committed configuration no longer includes us");
           becomeFollowerLocked(store.getCurrentTerm());
         }
@@ -1880,7 +960,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
           refusal = closed;
           metrics.clientRejected();
         }
-        if (index == leaderNoOpIndex) {
+        if (index == state.noOpIndex()) {
           // A leader that inherited C_old,new from its predecessor: with its no-op
           // committed, the joint entry before it is committed too.
           proposeFinalConfigurationLocked(index);
@@ -1943,13 +1023,12 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * -- still correct, and dependent on a majority of servers that were on their way out.
    */
   private void proposeFinalConfigurationLocked(long appliedIndex) {
-    if (role != ServerRole.LEADER
-        || oldConfiguration == null
-        || currentConfigurationIndex > appliedIndex) {
+    LeaderState leader = state.asLeader();
+    if (leader == null || oldConfiguration == null || currentConfigurationIndex > appliedIndex) {
       return;
     }
     log("joint config C_old,new committed; proposing final C_new");
-    appendAndReplicateLocked(
+    leader.appendAndReplicateLocked(
         LogEntry.newBuilder().setConfiguration(configProto(currentConfiguration, currentLearners)));
   }
 
@@ -2132,8 +1211,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * from the leader recently AND have applied everything the leader said was committed.
    */
   public boolean isCaughtUp() {
-    if (role == ServerRole.LEADER) return isReadyToServe();
-    return isReadyToServe() && appliedIndex() >= leaderCommitSeen();
+    return state.isCaughtUp();
   }
 
   /**
@@ -2196,13 +1274,14 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         metrics.clientRejected();
         return failedFuture(witnessRefusalLocked());
       }
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         metrics.clientRejected();
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
-      if (leaderTransferTarget != null) {
+      if (leader.transferTarget() != null) {
         metrics.clientRejected();
-        return failedFuture(new NotLeaderException(leaderTransferTarget));
+        return failedFuture(new NotLeaderException(leader.transferTarget()));
       }
       if (overloadedWithWritesLocked()) {
         return failedFuture(new OverloadedException("commands", pendingClientRequests.size()));
@@ -2214,7 +1293,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         metrics.clientRejected();
         return failedFuture(e);
       }
-      return appendPreparedLocked(entry);
+      return appendPreparedLocked(leader, entry);
     } finally {
       lock.unlock();
     }
@@ -2269,13 +1348,14 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         metrics.clientRejected();
         return failedFuture(witnessRefusalLocked());
       }
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         metrics.clientRejected();
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
-      if (leaderTransferTarget != null) {
+      if (leader.transferTarget() != null) {
         metrics.clientRejected();
-        return failedFuture(new NotLeaderException(leaderTransferTarget));
+        return failedFuture(new NotLeaderException(leader.transferTarget()));
       }
       if (overloadedWithWritesLocked()) {
         return failedFuture(new OverloadedException("commands", pendingClientRequests.size()));
@@ -2288,6 +1368,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         return failedFuture(e);
       }
       return appendPreparedLocked(
+          leader,
           entry.setClientId(clientId).setSequence(sequence).setAckedSequence(ackedSequence));
     } finally {
       lock.unlock();
@@ -2311,7 +1392,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
           byte[] prepared =
               stateMachine.prepare(
                   new LeaderPreparation.Leadership(
-                      store.getCurrentTerm(), lastApplied.get() >= leaderNoOpIndex),
+                      store.getCurrentTerm(), lastApplied.get() >= state.noOpIndex()),
                   command);
           if (prepared == null) {
             throw new IllegalStateException(
@@ -2343,20 +1424,21 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * replicated and before it can be committed and applied (on a single node that happens within
    * this call). Caller must hold {@code lock}.
    */
-  private CompletableFuture<byte[]> appendPreparedLocked(LogEntry.Builder entry) {
+  private CompletableFuture<byte[]> appendPreparedLocked(
+      LeaderState leader, LogEntry.Builder entry) {
     LeaderPreparation preparedBy = justPrepared;
     justPrepared = null;
     if (preparedBy == null) {
-      return appendAndReplicateLocked(entry, null);
+      return leader.appendAndReplicateLocked(entry, null);
     }
     byte[] command =
         (entry.hasNamedCommand() ? entry.getNamedCommand().getCommand() : entry.getCommand())
             .toByteArray();
-    return appendAndReplicateLocked(entry, () -> preparedBy.appended(command));
+    return leader.appendAndReplicateLocked(entry, () -> preparedBy.appended(command));
   }
 
   /** Tells every state machine that prepared under the leadership just lost. Holds {@code lock}. */
-  private void tellLeadershipLostLocked() {
+  void tellLeadershipLostLocked() {
     for (LeaderPreparation stateMachine : preparedUnderThisLeadership) {
       try {
         stateMachine.leadershipLost();
@@ -2448,29 +1530,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         // is nothing to gain from serving a read barrier in that moment.
         return CompletableFuture.failedFuture(witnessRefusalLocked());
       }
-      if (role != ServerRole.LEADER) {
-        CompletableFuture<Long> f = new CompletableFuture<>();
-        f.completeExceptionally(new NotLeaderException(currentLeaderId));
-        return f;
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
+        return CompletableFuture.failedFuture(new NotLeaderException(currentLeaderId));
       }
-      long ri = readIndexLocked();
-      if (majority() == 1) {
-        return lastApplied.get() >= ri
-            ? CompletableFuture.completedFuture(ri)
-            : awaitApplied(ri).thenApply(v -> ri);
-      }
-      int maxReads = config.maxPendingReads();
-      if (maxReads > 0 && pendingReadBarriers.size() >= maxReads) {
-        metrics.clientOverloaded(false);
-        return CompletableFuture.failedFuture(
-            new OverloadedException("reads", pendingReadBarriers.size()));
-      }
-      ReadBarrier barrier = new ReadBarrier(ri, appendEntriesSent);
-      pendingReadBarriers.add(barrier);
-      for (String peerId : peerTransports.keySet()) {
-        replicateTo(peerId);
-      }
-      return barrier.future;
+      return leader.readIndex();
     } finally {
       lock.unlock();
     }
@@ -2558,33 +1622,18 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       if (witness) {
         return CompletableFuture.failedFuture(witnessRefusalLocked());
       }
-      if (role != ServerRole.LEADER) {
-        CompletableFuture<Void> f = new CompletableFuture<>();
-        f.completeExceptionally(new NotLeaderException(currentLeaderId));
-        return f;
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
+        return CompletableFuture.failedFuture(new NotLeaderException(currentLeaderId));
       }
-      if (majority() == 1 || hasValidLease()) {
-        long ri = readIndexLocked();
-        return lastApplied.get() >= ri ? CompletableFuture.completedFuture(null) : awaitApplied(ri);
+      CompletableFuture<Void> served = leader.leaseReadOrNull();
+      if (served != null) {
+        return served;
       }
       return readIndex().thenApply(ignored -> null);
     } finally {
       lock.unlock();
     }
-  }
-
-  /**
-   * The index a read arriving now must see. Caller must hold {@code lock} and be leader.
-   *
-   * <p>Not simply {@code commitIndex}. A leader that has just been elected holds every committed
-   * entry (Leader Completeness) but does not yet know which of them are committed: its commit index
-   * is whatever it had heard as a follower, and can lie behind a write its predecessor already
-   * acknowledged to a client. §6.4 step 1 therefore requires an entry of the leader's own term to
-   * commit first. Taking the no-op's index as the floor does that without a special case: the read
-   * cannot be served until the no-op, and so everything before it, has been applied.
-   */
-  private long readIndexLocked() {
-    return Math.max(commitIndex.get(), leaderNoOpIndex);
   }
 
   // ------------------------------------------------------------------
@@ -2606,7 +1655,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     lock.lock();
     try {
       term = store.getCurrentTerm();
-      if (role != ServerRole.LEADER) {
+      if (state.asLeader() == null) {
         ReadIndexResponse.Builder refusal = ReadIndexResponse.newBuilder().setTerm(term);
         if (currentLeaderId != null) refusal.setLeaderHint(currentLeaderId);
         return CompletableFuture.completedFuture(refusal.build());
@@ -2656,7 +1705,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       if (witness) {
         return CompletableFuture.failedFuture(witnessRefusalLocked());
       }
-      if (role == ServerRole.LEADER) {
+      if (state.asLeader() != null) {
         return readIndex();
       }
       leaderId = currentLeaderId;
@@ -2700,7 +1749,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     } catch (UnknownStateMachineException e) {
       return failedFuture(e);
     }
-    boolean follower = role != ServerRole.LEADER;
+    boolean follower = state.asLeader() == null;
     return readIndexAnyRole()
         .thenApply(
             index -> {
@@ -2756,41 +1805,15 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     }
   }
 
-  /**
-   * Do we still hold a lease — i.e. has a quorum acknowledged us within the election-timeout
-   * window?
-   *
-   * <p>This used to count acknowledgements only within {@code currentConfiguration} and compare
-   * them against a single {@code majority()}. During a configuration change that ignores C_old
-   * entirely: a leader that had lost contact with a majority of the servers it is being replaced by
-   * (or replacing) still reported a healthy lease — and therefore {@code isReadyToServe()}, a
-   * {@code leaseRead()}, and an UP health check.
-   */
-  private boolean hasValidLease() {
-    long now = nowMs();
-    long window = ELECTION_TIMEOUT_MIN_MS;
-
-    java.util.Set<String> fresh = new java.util.HashSet<>();
-    fresh.add(config.selfId());
-    for (String peerId : votingMembers()) {
-      if (peerId.equals(config.selfId())) continue;
-      Long lastAck = peerLastAckMs.get(peerId);
-      if (lastAck != null && now - lastAck < window) {
-        fresh.add(peerId);
-      }
-    }
-    return Quorum.reached(fresh, currentConfiguration, oldConfiguration);
-  }
-
   /** Every voting member, across both configurations while a change is in flight. */
-  private java.util.Set<String> votingMembers() {
+  java.util.Set<String> votingMembers() {
     java.util.Set<String> ids = new java.util.HashSet<>(currentConfiguration.keySet());
     Map<String, String> old = oldConfiguration;
     if (old != null) ids.addAll(old.keySet());
     return ids;
   }
 
-  private CompletableFuture<Void> awaitApplied(long targetIndex) {
+  CompletableFuture<Void> awaitApplied(long targetIndex) {
     CompletableFuture<Void> f = new CompletableFuture<>();
     scheduler.schedule(
         () -> {
@@ -2810,56 +1833,6 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return f;
   }
 
-  private void checkReadBarriers() {
-    pendingReadBarriers.removeIf(
-        barrier -> {
-          if (confirmsLeadership(barrier) && lastApplied.get() >= barrier.readIndex) {
-            barrier.future.complete(barrier.readIndex);
-            return true;
-          }
-          return false;
-        });
-  }
-
-  /**
-   * Has a quorum confirmed that we are still the leader (§6.4)? Correct across a configuration
-   * change: a majority of C_old AND of C_new, not a count over the union — see {@link Quorum}.
-   */
-  private boolean confirmsLeadership(ReadBarrier barrier) {
-    java.util.Set<String> acks = new java.util.HashSet<>(barrier.confirmed);
-    acks.add(config.selfId()); // the leader's own confirmation
-    return Quorum.reached(acks, currentConfiguration, oldConfiguration);
-  }
-
-  /**
-   * A pending ReadIndex (§6.4): the index a read must see, and who has confirmed our leadership so
-   * far.
-   *
-   * <p>It used to carry a single {@code needed} count and answer {@code confirmed.size() + 1 >=
-   * needed}. That is wrong during a configuration change: joint consensus requires a majority in
-   * C<sub>old</sub> AND in C<sub>new</sub>, which no count over the union can express (see {@link
-   * Quorum}). The barrier now just records WHO confirmed, and the node decides whether that is a
-   * quorum — using the same predicate as every other quorum decision.
-   */
-  private static final class ReadBarrier {
-    final long readIndex;
-
-    /** How many AppendEntries had been sent when the read arrived; their answers do not count. */
-    final long sentBefore;
-
-    final CompletableFuture<Long> future = new CompletableFuture<>();
-    final java.util.Set<String> confirmed = ConcurrentHashMap.newKeySet();
-
-    ReadBarrier(long readIndex, long sentBefore) {
-      this.readIndex = readIndex;
-      this.sentBefore = sentBefore;
-    }
-
-    void confirm(String peerId) {
-      confirmed.add(peerId);
-    }
-  }
-
   // ------------------------------------------------------------------
   // Leadership transfer (§3.10)
   // ------------------------------------------------------------------
@@ -2877,184 +1850,14 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         // A witness hands the lead on by itself, to whoever can take it first.
         return CompletableFuture.failedFuture(witnessRefusalLocked());
       }
-      return startLeadershipTransferLocked(targetId);
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
+        return CompletableFuture.failedFuture(new NotLeaderException(currentLeaderId));
+      }
+      return leader.startLeadershipTransferLocked(targetId);
     } finally {
       lock.unlock();
     }
-  }
-
-  private CompletableFuture<Void> startLeadershipTransferLocked(String targetId) {
-    CompletableFuture<Void> result = new CompletableFuture<>();
-    lock.lock();
-    try {
-      if (role != ServerRole.LEADER) {
-        result.completeExceptionally(new NotLeaderException(currentLeaderId));
-        return result;
-      }
-      if (!currentConfiguration.containsKey(targetId)) {
-        result.completeExceptionally(
-            new IllegalArgumentException(targetId + " is not a current cluster member"));
-        return result;
-      }
-      if (targetId.equals(config.selfId())) {
-        result.complete(null);
-        return result;
-      }
-      // A second transfer while one is in flight used to overwrite the target and
-      // the future of the first: the pending timeout then completed the NEW request
-      // exceptionally and the old caller waited forever. Unreachable while the only
-      // way in was a human at a JMX console; a client that retries -- which is what
-      // TransferLeadership over RaftClientService made possible -- walks straight
-      // into it. Refuse, in the words the caller is meant to act on.
-      if (leaderTransferTarget != null) {
-        result.completeExceptionally(
-            new IllegalStateException(
-                "a leadership transfer to "
-                    + leaderTransferTarget
-                    + " is already in flight; retry once it has finished"));
-        return result;
-      }
-
-      leaderTransferTarget = targetId;
-      leaderTransferResult = result;
-      leaderTransferSent = false;
-      log("starting leadership transfer to " + targetId);
-
-      leaderTransferTimeout =
-          scheduler.schedule(
-              () -> {
-                lock.lock();
-                try {
-                  if (leaderTransferTarget != null) {
-                    log("leadership transfer to " + leaderTransferTarget + " timed out, aborting");
-                    clearTransferLocked();
-                    // Ends in "retry" on purpose: that word is how this class marks
-                    // every rejection a caller is meant to repeat, and a transfer that
-                    // ran out of time is one -- the leader has aborted and resumed
-                    // normal service, so asking again is both safe and usually enough.
-                    // The target was most likely still catching up.
-                    result.completeExceptionally(
-                        new RuntimeException(
-                            "leadership transfer timed out; retry once the target has caught up"));
-                  }
-                } finally {
-                  lock.unlock();
-                }
-              },
-              ELECTION_TIMEOUT_MAX_MS,
-              TimeUnit.MILLISECONDS);
-
-      replicateTo(targetId);
-      checkTransferReadyLocked();
-    } finally {
-      lock.unlock();
-    }
-    return result;
-  }
-
-  /** Forget the transfer in flight: writes are accepted again and the abort timer is off. */
-  private void clearTransferLocked() {
-    leaderTransferTarget = null;
-    leaderTransferResult = null;
-    leaderTransferSent = false;
-    if (leaderTransferTimeout != null) {
-      leaderTransferTimeout.cancel(false);
-      leaderTransferTimeout = null;
-    }
-  }
-
-  private void checkTransferReadyLocked() {
-    String targetId = leaderTransferTarget;
-    CompletableFuture<Void> result = leaderTransferResult;
-    if (targetId == null || result == null) return;
-    // One TimeoutNow per transfer. See leaderTransferSent: without this, every
-    // AppendEntries response that arrives before the first call's callback sends another,
-    // and each one restarts the target's election instead of letting it finish.
-    if (leaderTransferSent) return;
-
-    long targetMatch = matchIndex.getOrDefault(targetId, 0L);
-    if (targetMatch < store.getLastLogIndex()) return;
-
-    RaftTransport transport = peerTransports.get(targetId);
-    if (transport == null) return;
-
-    leaderTransferSent = true;
-    log("target " + targetId + " is caught up, sending TimeoutNow");
-    long currentTerm = store.getCurrentTerm();
-    transport
-        .timeoutNow(
-            TimeoutNowRequest.newBuilder()
-                .setTerm(currentTerm)
-                .setLeaderId(config.selfId())
-                .build())
-        .whenComplete(
-            (resp, t) -> {
-              lock.lock();
-              try {
-                // The block on new commands stays up until the transfer is decided, not until
-                // this RPC is answered. TimeoutNow is acknowledged in about a millisecond; the
-                // target's election takes longer, and this node remains leader meanwhile. Every
-                // command accepted in that window appends an entry the candidate does not have,
-                // which makes its log stale -- and §5.4.1 then tells every voter to refuse it.
-                //
-                // Measured on the Pi cluster on 2026-11-25 under 200 writes/s: TimeoutNow out
-                // at 22:00:05.832, this node still leading until 22:00:05.844, and in those
-                // twelve milliseconds the target's campaign became unwinnable. It got no vote
-                // from anyone, the cluster went 0.30 s without a commit, 92 writes were refused,
-                // and the leadership ended up on a third node -- the one demo that needed the
-                // target to lead was skipped as a result. Transfers "worked" whenever the gap
-                // happened to be empty, which is why an idle cluster never showed this.
-                //
-                // So: on the way out, only the failure case clears the state. Success leaves it
-                // standing for becomeFollowerLocked (the transfer worked) or for the abort
-                // timer (it did not), both of which already clear it.
-                //
-                // A failed TimeoutNow response is not a failed transfer, and the case where
-                // it lies is the case where everything went right. The target campaigns the
-                // instant it receives the message, wins, and this node steps down -- which
-                // tears down the very call whose answer we are waiting for. gRPC reports
-                // CANCELLED. Measured in a rehearsal against the Pi cluster: the operator
-                // command printed "the cluster refused (CANCELLED: io.grpc.Context was
-                // cancelled without error)" while the run's own leader log recorded
-                // "node3 -> node1 (gap 0.00 s)". The faster the transfer works, the more
-                // reliably it used to report failure.
-                //
-                // So the outcome is read from the thing that is actually observable here:
-                // whether this node is still the leader. If it is not, the transfer did what
-                // it was asked to do, whatever became of the response. If it still is,
-                // nothing happened and the error stands.
-                if (t == null && resp != null && resp.getWitness()) {
-                  // The one answer that settles it at once: the target will not campaign.
-                  knownWitnesses.add(targetId);
-                  if (targetId.equals(leaderTransferTarget)) {
-                    clearTransferLocked();
-                  }
-                  result.completeExceptionally(
-                      new IllegalStateException(
-                          targetId + " is a witness and cannot lead; choose a data node"));
-                } else if (t == null && resp != null && resp.getDeclined()) {
-                  // The target will not campaign: it does not follow this node. Without this
-                  // the answer looked like any other and the caller was told the target had
-                  // been asked to stand, while this node went on leading.
-                  if (targetId.equals(leaderTransferTarget)) {
-                    clearTransferLocked();
-                  }
-                  result.completeExceptionally(
-                      new IllegalStateException(
-                          targetId
-                              + " declined the transfer: it does not follow this node as its "
-                              + "leader yet; retry"));
-                } else if (t != null && role == ServerRole.LEADER) {
-                  // Nothing happened: release the block and let writes through again.
-                  clearTransferLocked();
-                  result.completeExceptionally(t);
-                } else {
-                  result.complete(null);
-                }
-              } finally {
-                lock.unlock();
-              }
-            });
   }
 
   @Override
@@ -3124,7 +1927,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   public CompletableFuture<byte[]> addServer(String id, String address) {
     lock.lock();
     try {
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
       if (currentConfiguration.containsKey(id)) {
@@ -3143,7 +1947,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       // same, since a member is never simultaneously a learner).
       Map<String, String> updatedLearners = withoutKey(currentLearners, id);
       log("proposing to add " + id + " (" + address + ")");
-      return appendAndReplicateLocked(
+      return leader.appendAndReplicateLocked(
           LogEntry.newBuilder().setConfiguration(configProto(updated, updatedLearners)));
     } finally {
       lock.unlock();
@@ -3154,7 +1958,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   public CompletableFuture<byte[]> removeServer(String id) {
     lock.lock();
     try {
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
       if (!currentConfiguration.containsKey(id)) {
@@ -3172,7 +1977,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       Map<String, String> updated = new LinkedHashMap<>(currentConfiguration);
       updated.remove(id);
       log("proposing to remove " + id);
-      return appendAndReplicateLocked(
+      return leader.appendAndReplicateLocked(
           LogEntry.newBuilder().setConfiguration(configProto(updated, currentLearners)));
     } finally {
       lock.unlock();
@@ -3193,7 +1998,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   public CompletableFuture<byte[]> addLearner(String id, String address) {
     lock.lock();
     try {
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
       if (currentConfiguration.containsKey(id)) {
@@ -3210,7 +2016,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       Map<String, String> updatedLearners = new LinkedHashMap<>(currentLearners);
       updatedLearners.put(id, address);
       log("proposing to add learner " + id + " (" + address + ")");
-      return appendAndReplicateLocked(
+      return leader.appendAndReplicateLocked(
           LogEntry.newBuilder()
               .setConfiguration(configProto(currentConfiguration, updatedLearners)));
     } finally {
@@ -3224,7 +2030,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   public CompletableFuture<byte[]> removeLearner(String id) {
     lock.lock();
     try {
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
       if (!currentLearners.containsKey(id)) {
@@ -3238,7 +2045,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       Map<String, String> updatedLearners = new LinkedHashMap<>(currentLearners);
       updatedLearners.remove(id);
       log("proposing to remove learner " + id);
-      return appendAndReplicateLocked(
+      return leader.appendAndReplicateLocked(
           LogEntry.newBuilder()
               .setConfiguration(configProto(currentConfiguration, updatedLearners)));
     } finally {
@@ -3256,7 +2063,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   public CompletableFuture<byte[]> promoteLearner(String id) {
     lock.lock();
     try {
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
       if (currentConfiguration.containsKey(id)) {
@@ -3269,7 +2077,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       if (rejected != null) {
         return rejected;
       }
-      long match = matchIndex.getOrDefault(id, 0L);
+      long match = leader.matchIndexOf(id);
       long target = commitIndex.get();
       if (match < target) {
         return failedFuture(
@@ -3288,7 +2096,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       updatedMembers.put(id, address);
       Map<String, String> updatedLearners = withoutKey(currentLearners, id);
       log("promoting learner " + id + " to voting member");
-      return appendAndReplicateLocked(
+      return leader.appendAndReplicateLocked(
           LogEntry.newBuilder().setConfiguration(configProto(updatedMembers, updatedLearners)));
     } finally {
       lock.unlock();
@@ -3311,7 +2119,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   public CompletableFuture<byte[]> setConfiguration(Map<String, String> newMembers) {
     lock.lock();
     try {
-      if (role != ServerRole.LEADER) {
+      LeaderState leader = state.asLeader();
+      if (leader == null) {
         return failedFuture(new NotLeaderException(currentLeaderId));
       }
       if (newMembers.isEmpty()) {
@@ -3328,7 +2137,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
 
       log("proposing joint configuration C_old,new -> " + newMembers.keySet());
       ClusterConfiguration joint = toJointProto(currentConfiguration, newMembers, currentLearners);
-      return appendAndReplicateLocked(LogEntry.newBuilder().setConfiguration(joint));
+      return leader.appendAndReplicateLocked(LogEntry.newBuilder().setConfiguration(joint));
     } finally {
       lock.unlock();
     }
@@ -3347,7 +2156,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     // §4 errata: a leader must commit an entry from its own term
     // before accepting config changes, so it knows the latest
     // committed configuration. The no-op serves this purpose.
-    if (commitIndex.get() < leaderNoOpIndex) {
+    if (commitIndex.get() < state.noOpIndex()) {
       return failedFuture(
           new ConfigurationChangeException(
               "leader has not yet committed an entry in its current term; retry shortly"));
@@ -3358,52 +2167,6 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
               "a previous configuration change has not committed yet; retry once it has"));
     }
     return null;
-  }
-
-  /**
-   * Appends entryBuilder as the next log entry and replicates it to every current peer. Caller must
-   * hold {@code lock}.
-   */
-  private CompletableFuture<byte[]> appendAndReplicateLocked(LogEntry.Builder entryBuilder) {
-    return appendAndReplicateLocked(entryBuilder, null);
-  }
-
-  /**
-   * @param onAppended run once the entry is in this leader's log, before it is replicated or can be
-   *     applied; not run if the append fails. May be {@code null}.
-   */
-  private CompletableFuture<byte[]> appendAndReplicateLocked(
-      LogEntry.Builder entryBuilder, Runnable onAppended) {
-    long index = store.getLastLogIndex() + 1;
-    long appendTerm = store.getCurrentTerm();
-    LogEntry entry = entryBuilder.setIndex(index).setTerm(appendTerm).build();
-
-    CompletableFuture<byte[]> future = new CompletableFuture<>();
-    pendingClientRequests.put(index, future);
-
-    // §10.2.1: write the entry so it's readable for replication but
-    // defer the fsync — replication starts in parallel with the disk
-    // sync, and leaderDiskMatchIndex advances when the sync completes.
-    CompletableFuture<Void> synced = store.appendEntriesDeferSync(List.of(entry));
-    if (onAppended != null) {
-      // Before the sync is acted on: with a storage that syncs at once, a single node
-      // commits and applies the entry in the very next statement.
-      onAppended.run();
-    }
-    synced.thenRun(() -> onLeaderDiskSyncComplete(index, appendTerm));
-
-    if (entry.hasConfiguration()) {
-      // §6: the latest configuration in our log governs immediately,
-      // even before it commits -- including which peers we replicate
-      // this very entry to below.
-      applyConfigurationLocked(entry.getIndex(), entry.getConfiguration());
-    }
-
-    for (String peerId : peerTransports.keySet()) {
-      replicateTo(peerId);
-    }
-    advanceCommitIndex(); // handles the single-node-cluster case immediately
-    return future;
   }
 
   private static CompletableFuture<byte[]> failedFuture(RuntimeException e) {
@@ -3417,7 +2180,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   public ServerRole role() {
-    return role;
+    return state.role();
   }
 
   /** Current election epoch -- see {@link #electionEpoch}. Package-private, for tests. */
@@ -3439,7 +2202,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   public boolean isTransferInProgress() {
-    return leaderTransferTarget != null;
+    return state.transferTarget() != null;
   }
 
   /**
@@ -3450,8 +2213,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * <ul>
    *   <li>a {@code LEADER} is ready only while it holds a fresh lease — a majority of the
    *       configuration (counting itself) acknowledged within the election-timeout window ({@link
-   *       #hasValidLease()}); a leader that has lost quorum is <em>not</em> ready even though it
-   *       still reports {@code role=LEADER};
+   *       LeaderState#isReadyToServe()}); a leader that has lost quorum is <em>not</em> ready even
+   *       though it still reports {@code role=LEADER};
    *   <li>a follower/candidate is ready only if it has heard from a valid leader within the
    *       election-timeout window ({@link #hasLeaderStickiness()}); a node that still remembers a
    *       now-unreachable leader ({@code currentLeaderId != null}) is <em>not</em> ready;
@@ -3463,10 +2226,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * readiness signal.
    */
   public boolean isReadyToServe() {
-    if (role == ServerRole.LEADER) {
-      return majority() == 1 || hasValidLease();
-    }
-    return hasLeaderStickiness();
+    return state.isReadyToServe();
   }
 
   /**
@@ -3501,8 +2261,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * then fails, the surviving data node lacks an entry the witness has, the witness rightly refuses
    * it its vote, and without a leader nothing would ever bring that entry across. So the witness
    * wins, replicates its log to the data node, and hands the lead over the moment that node has
-   * caught up ({@link #handWitnessLeadershipOnLocked()}). While it leads it refuses every client
-   * request.
+   * caught up ({@link LeaderState}). While it leads it refuses every client request.
    */
   public boolean isWitness() {
     return witness;
@@ -3511,38 +2270,13 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /** The refusal a witness gives every client-facing call: not here, and where instead if known. */
   private NotLeaderException witnessRefusalLocked() {
     String leader = currentLeaderId;
-    return new NotLeaderException(config.selfId().equals(leader) ? leaderTransferTarget : leader);
-  }
-
-  /**
-   * A leading witness passes the lead to the first data node that holds its whole log. Called on
-   * every heartbeat and every acknowledged append; does nothing on any other node. Caller must hold
-   * {@code lock}.
-   */
-  private void handWitnessLeadershipOnLocked() {
-    if (!witness || role != ServerRole.LEADER || leaderTransferTarget != null) {
-      return;
-    }
-    long lastLogIndex = store.getLastLogIndex();
-    for (String peerId : currentConfiguration.keySet()) {
-      if (peerId.equals(config.selfId()) || knownWitnesses.contains(peerId)) {
-        continue;
-      }
-      if (matchIndex.getOrDefault(peerId, 0L) >= lastLogIndex
-          && peerTransports.containsKey(peerId)) {
-        log("witness: " + peerId + " holds the whole log, handing the lead to it");
-        // The outcome needs no handling here: success ends this leadership, and
-        // after a failure or a timeout the next heartbeat tries again.
-        startLeadershipTransferLocked(peerId).exceptionally(failure -> null);
-        return;
-      }
-    }
+    return new NotLeaderException(config.selfId().equals(leader) ? state.transferTarget() : leader);
   }
 
   /**
    * What a witness stores in place of a session table: the mark that its snapshots hold no state.
    */
-  private static final byte[] WITNESS_SNAPSHOT_MARK =
+  static final byte[] WITNESS_SNAPSHOT_MARK =
       com.fbtberger.raft.proto.ClientSessionTable.newBuilder()
           .setWitness(true)
           .build()
@@ -3668,7 +2402,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   private int pendingReadCount() {
     lock.lock();
     try {
-      return pendingReadBarriers.size();
+      return state.pendingReadCount();
     } finally {
       lock.unlock();
     }
@@ -3732,7 +2466,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * .properties file, which is how every cluster starts out. Called once at startup, and again
    * after any log truncation that might have invalidated the currently cached configuration.
    */
-  private void recomputeEffectiveConfiguration() {
+  void recomputeEffectiveConfiguration() {
     long snapshotIndex = store.getSnapshotIndex();
     for (long i = store.getLastLogIndex(); i > snapshotIndex; i--) {
       LogEntry entry = store.getLogEntry(i);
@@ -3774,7 +2508,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * that's no longer present. Per §6, this happens the moment the entry exists in our log -- not
    * when it commits.
    */
-  private void applyConfigurationLocked(long index, ClusterConfiguration configuration) {
+  void applyConfigurationLocked(long index, ClusterConfiguration configuration) {
     Map<String, String> members = new LinkedHashMap<>();
     for (ClusterConfiguration.Member member : configuration.getMembersList()) {
       members.put(member.getId(), member.getAddress());
@@ -3822,10 +2556,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     for (String peerId : noLongerMembers) {
       RaftTransport removed = peerTransports.remove(peerId);
       if (removed != null) removed.close();
-      nextIndex.remove(peerId);
-      matchIndex.remove(peerId);
-      peerInflight.remove(peerId);
-      snapshotTransfers.remove(peerId);
+      state.forgetPeer(peerId);
     }
   }
 
@@ -3874,14 +2605,14 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * configuration during a joint-consensus transition). Learners return false. Used to keep
    * learners out of every majority decision.
    */
-  private boolean isVotingMember(String peerId) {
+  boolean isVotingMember(String peerId) {
     if (currentConfiguration.containsKey(peerId)) return true;
     Map<String, String> old = oldConfiguration;
     return old != null && old.containsKey(peerId);
   }
 
   /** The voting peers (current + joint old configuration), excluding self and learners. */
-  private List<String> votingPeerIdsExcludingSelf() {
+  List<String> votingPeerIdsExcludingSelf() {
     java.util.LinkedHashSet<String> ids =
         new java.util.LinkedHashSet<>(currentConfiguration.keySet());
     Map<String, String> old = oldConfiguration;
@@ -3895,7 +2626,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * larger of the two majorities so that any check using {@code count >= majority()} implicitly
    * requires majorities from both old and new configurations.
    */
-  private int majority() {
+  int majority() {
     int newMajority = currentConfiguration.size() / 2 + 1;
     Map<String, String> old = oldConfiguration;
     if (old == null) return newMajority;
@@ -3903,40 +2634,12 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return Math.max(oldMajority, newMajority);
   }
 
-  /**
-   * Checks whether {@code count} satisfies separate majorities in both the old and new
-   * configurations during joint consensus, or just the current majority when not in joint mode.
-   * Used by {@link #advanceCommitIndex()} for accurate commit decisions.
-   */
-  private boolean hasSeparateMajorities(java.util.function.ToLongFunction<String> matchFn, long n) {
-    Map<String, String> old = oldConfiguration;
-    int newCount = countMatches(currentConfiguration, matchFn, n);
-    if (old == null) {
-      return newCount >= currentConfiguration.size() / 2 + 1;
-    }
-    int oldCount = countMatches(old, matchFn, n);
-    return newCount >= currentConfiguration.size() / 2 + 1 && oldCount >= old.size() / 2 + 1;
-  }
-
-  private int countMatches(
-      Map<String, String> config, java.util.function.ToLongFunction<String> matchFn, long n) {
-    int count = 0;
-    for (String id : config.keySet()) {
-      if (id.equals(this.config.selfId())) {
-        if (leaderDiskMatchIndex.get() >= n) count++;
-      } else {
-        if (matchFn.applyAsLong(id) >= n) count++;
-      }
-    }
-    return count;
-  }
-
-  private void log(String msg) {
+  void log(String msg) {
     LOG.info("[{}] {}", config.selfId(), msg);
   }
 
   /** v101: replication problems belong at WARN — they used to be logged nowhere at all. */
-  private void logWarn(String msg) {
+  void logWarn(String msg) {
     LOG.warn("[{}] {}", config.selfId(), msg);
   }
 
@@ -3949,7 +2652,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * misconfiguration on a 3-node cluster look like an opaque, undiagnosable network error for an
    * extended live debugging session.
    */
-  private void log(String msg, Throwable t) {
+  void log(String msg, Throwable t) {
     LOG.warn("[{}] {}", config.selfId(), msg, t);
   }
 
@@ -4028,109 +2731,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     }
   }
 
-  /**
-   * The receiving end of {@link SnapshotTransfer}: takes the stream apart as it arrives. The
-   * payload goes to the storage backend's sink as it comes; only the header and the trailer, a few
-   * bytes of configuration and session table, are held here.
-   */
-  private final class SnapshotReceiver implements AutoCloseable {
-    final long lastIncludedIndex;
-    final long lastIncludedTerm;
-    long expectedOffset;
-
-    private final byte[] header = new byte[Integer.BYTES];
-    private int headerFilled;
-    private boolean hasSessions;
-    private long payloadLength;
-    private long payloadWritten;
-    private RaftStorage.SnapshotSink sink;
-    private final ByteArrayOutputStream trailer = new ByteArrayOutputStream();
-
-    SnapshotReceiver(long lastIncludedIndex, long lastIncludedTerm) {
-      this.lastIncludedIndex = lastIncludedIndex;
-      this.lastIncludedTerm = lastIncludedTerm;
-    }
-
-    void accept(ByteString data) throws IOException {
-      int position = 0;
-      int size = data.size();
-      while (position < size && headerFilled < header.length) {
-        header[headerFilled++] = data.byteAt(position++);
-      }
-      if (headerFilled == header.length && sink == null) {
-        int head = readInt(header, 0);
-        hasSessions = (head & SNAPSHOT_HAS_SESSIONS) != 0;
-        payloadLength = head & ~SNAPSHOT_HAS_SESSIONS;
-        sink = store.beginSnapshot(lastIncludedIndex, lastIncludedTerm);
-      }
-      if (sink != null && position < size) {
-        int toPayload = (int) Math.min(size - position, payloadLength - payloadWritten);
-        if (toPayload > 0 && witness) {
-          // Counted and dropped. A witness keeps the boundary the snapshot
-          // sets -- index, term, configuration -- and none of the state.
-          payloadWritten += toPayload;
-          position += toPayload;
-        } else if (toPayload > 0) {
-          data.substring(position, position + toPayload).writeTo(sink.stream());
-          payloadWritten += toPayload;
-          position += toPayload;
-        }
-        if (position < size) {
-          data.substring(position).writeTo(trailer);
-        }
-      }
-      expectedOffset += size;
-    }
-
-    /** Makes the received snapshot the stored one and returns its session table. */
-    byte[] commit() throws IOException {
-      if (sink == null || payloadWritten != payloadLength) {
-        throw new IOException(
-            "snapshot "
-                + lastIncludedIndex
-                + " ended after "
-                + payloadWritten
-                + " of "
-                + payloadLength
-                + " payload bytes");
-      }
-      byte[] rest = trailer.toByteArray();
-      byte[] configurationData;
-      byte[] sessionData;
-      if (hasSessions) {
-        int configLength = readInt(rest, 0);
-        configurationData = Arrays.copyOfRange(rest, Integer.BYTES, Integer.BYTES + configLength);
-        sessionData = Arrays.copyOfRange(rest, Integer.BYTES + configLength, rest.length);
-      } else {
-        configurationData = rest;
-        sessionData = new byte[0];
-      }
-      try (RaftStorage.SnapshotSink committing = sink) {
-        committing.commit(configurationData, witness ? WITNESS_SNAPSHOT_MARK : sessionData);
-      }
-      return witness ? new byte[0] : sessionData;
-    }
-
-    @Override
-    public void close() {
-      if (sink != null) {
-        sink.close();
-      }
-    }
-  }
-
-  /**
-   * Drops a half-received snapshot and the temporary file behind it. Caller must hold {@code lock}.
-   */
-  private void discardSnapshotReceiverLocked() {
-    if (snapshotReceiver != null) {
-      snapshotReceiver.close();
-      snapshotReceiver = null;
-    }
-  }
-
   /** Replaces the state machine's state with the stored snapshot's, read as a stream. */
-  private void restoreStateMachineFromStoredSnapshot() {
+  void restoreStateMachineFromStoredSnapshot() {
     try (java.io.InputStream in = store.openSnapshotData()) {
       if (in == null) {
         throw new IllegalStateException(
@@ -4176,7 +2778,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   /** Top bit of the leading length word: a session table follows the configuration. */
-  private static final int SNAPSHOT_HAS_SESSIONS = 0x8000_0000;
+  static final int SNAPSHOT_HAS_SESSIONS = 0x8000_0000;
 
   /**
    * As above, plus the client session table. With an empty table the bytes are exactly the
@@ -4202,7 +2804,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     target[at + 3] = (byte) value;
   }
 
-  private static int readInt(byte[] source, int at) {
+  static int readInt(byte[] source, int at) {
     return ((source[at] & 0xFF) << 24)
         | ((source[at + 1] & 0xFF) << 16)
         | ((source[at + 2] & 0xFF) << 8)

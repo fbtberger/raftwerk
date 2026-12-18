@@ -61,6 +61,7 @@ counters, timers, and gauges on a configurable HTTP endpoint.
 Key design principles:
 
 - **RaftNode** implements `RaftRpcHandler`, making it transport-agnostic
+- **RaftNode** delegates role-dependent behaviour to a `RoleState` (State pattern): `FollowerState`, `CandidateState` or `LeaderState`; the leader's nextIndex/matchIndex live in a fresh `LeaderState` per term
 - All dependencies are injected (Spring IoC in production, manual wiring in tests)
 - `RaftStorage` separates durable state from the algorithm
 - `RaftTransport` / `RaftTransportFactory` abstract the network layer
