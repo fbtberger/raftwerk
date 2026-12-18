@@ -1,16 +1,17 @@
 @startuml
 !include style.iuml
 hide empty description
+Follower : <i>class FollowerState</i>
 [*] --> Follower : start()\n(first timer x6 boot grace)
 Follower --> PreCandidate : election timeout,\nno leader heard
-PreCandidate : PreVote round, term unchanged\n(role is still FOLLOWER)
+PreCandidate : PreVote round, term unchanged\n(role is still FOLLOWER)\n<i>FollowerState.onElectionTimeout()</i>
 PreCandidate --> Follower : no majority /\nleader heard
 PreCandidate --> Candidate : majority would vote
 Follower --> Candidate : TimeoutNow\n(leadership transfer)
-Candidate : term+1, vote for self,\nRequestVote to all voters
+Candidate : term+1, vote for self,\nRequestVote to all voters\n<i>class CandidateState</i>
 Candidate --> Leader : majority of votes\n(separate majorities\nduring joint consensus)
 Candidate --> Follower : higher term or\ncurrent leader seen
-Leader : appends no-op of its term,\nheartbeats every 50 ms
+Leader : appends no-op of its term,\nheartbeats every 50 ms\n<i>class LeaderState</i>
 Leader --> Follower : higher term seen /\ntransfer done
 state "Learner" as Learner
 Learner : replicated to, never votes,\nnever counted in a majority

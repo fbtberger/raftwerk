@@ -51,14 +51,12 @@ interface "StateMachine" as SM {
 }
 
 class "RaftNode" as Node {
-    -role: ServerRole
+    ~state: RoleState
     -currentLeaderId: String
     -commitIndex: AtomicLong
     -lastApplied: AtomicLong
-    -leaderDiskMatchIndex: AtomicLong
     -lastLeaderContactMs: long
     -snapshotInProgress: boolean
-    -leaderTransferTarget: String
     +start()
     +shutdown()
     +submitCommand(cmd): CompletableFuture
@@ -66,16 +64,41 @@ class "RaftNode" as Node {
     +addServer(id, addr): CompletableFuture
     +removeServer(id): CompletableFuture
     +snapshotNow()
-    -startElection()
-    -startRealElection(term)
-    -becomeLeaderLocked()
-    -becomeFollowerLocked(term)
+    ~startElection()
+    ~startRealElection(term, transfer)
+    ~transitionTo(next, between)
+    ~becomeLeaderLocked()
+    ~becomeFollowerLocked(term): FollowerState
+    -takeSnapshotAsync()
+}
+
+abstract class "RoleState" as RS {
+    {abstract} role(): ServerRole
+    enter() / exit()
+    {abstract} onElectionTimeout()
+    {abstract} hasLeaderContact(): boolean
+}
+abstract class "NonLeaderState" as NLS {
+    onElectionTimeout(): PreVote
+}
+class "FollowerState" as FS {
+    handleAppendEntries(req)
+    handleInstallSnapshot(req)
+}
+class "CandidateState" as CS {
+    -electionTerm: long
+    -votesGranted: Set
+}
+class "LeaderState" as LS {
+    -nextIndex, matchIndex: Map
+    -leaderDiskMatchIndex: AtomicLong
+    -leaderTransferTarget: String
     -replicateTo(peerId)
     -sendInstallSnapshot(peerId, transport)
     -advanceCommitIndex()
-    -takeSnapshotAsync()
     -onLeaderDiskSyncComplete(idx, term)
     -checkTransferReadyLocked()
+    leads(term): boolean
 }
 
 class "RaftConfig" as Config {
@@ -176,7 +199,12 @@ SM <|.. Cat
 SM <|.. Closed
 Node --> Factory
 Node --> Metrics
-Node --> Role
+Node o--> RS : state
+RS <|-- NLS
+RS <|-- LS
+NLS <|-- FS
+NLS <|-- CS
+RS ..> Role : role()
 Config --> Timeouts
 
 Storage <|.. WAL

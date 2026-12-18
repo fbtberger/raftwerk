@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.0 · 6 December 2026"
+date: "Version 1.1 · 18 December 2026"
 ---
 
 <div class="docinfo">
@@ -190,7 +190,7 @@ A node is one JVM process with one Spring application context. Its building bloc
 | `RaftServer` | `main()`: loads the configuration, builds the Spring context from `RaftNodeConfiguration`, starts the node after the transport server listens; optional interactive CLI (`raft.cli.enabled`) |
 | `RaftConfig` | Immutable node configuration from the `.properties` file (§8.5) |
 | `RaftNodeConfiguration` | All `@Bean` definitions and their life cycle: storage is opened before the node and closed after it; the transport server is listening before the election timer starts |
-| `RaftNode` | The consensus algorithm: roles, terms, elections, log replication, commit, apply, snapshots, membership, reads, leadership transfer. Implements `RaftRpcHandler` |
+| `RaftNode` | The consensus algorithm: terms, log, commit, apply, snapshots, membership, reads. Implements `RaftRpcHandler`. Role-dependent behaviour is delegated to `FollowerState`, `CandidateState` and `LeaderState` (State pattern, §5.3) |
 | `ClientSessions` | Replicated table of client sessions (exactly-once) |
 | `StateMachineRegistry` | The application state machine plus named state machines; routes each entry to exactly one of them; writes and reads the snapshot container section by section |
 | `StateMachineCatalog` (`raft.catalog`) | Replicated list of state machines registered at run time; present when at least one `StateMachineProvider` bean exists |
@@ -203,9 +203,33 @@ A node is one JVM process with one Spring application context. Its building bloc
 
 ## 5.3 Level 3: consensus core (`RaftNode`)
 
-`RaftNode` is deliberately one class (about 4,200 lines including documentation): the Raft state
-is small, tightly coupled and must be changed under one lock, and splitting it would spread
-the invariants over several classes. Its public surface:
+`RaftNode` is the consensus core, split by the **State pattern** (since December 2026). The
+class itself is the *context*: it holds what every role shares and keeps across roles -- term and
+vote (through `RaftStorage`), commit and apply indexes, the cluster configuration, the peer
+connections, client sessions and the state machines -- and it owns the one `ReentrantLock` that
+guards all of it. Everything that depends on the role a server plays is delegated to the object in
+its `state` field, a `RoleState`:
+
+![RaftNode and its role objects (State pattern)](node-roles.svg){width=100%}
+
+| Class | What it holds and does |
+|---|---|
+| `RoleState` | Sealed base class. Answers per role: what happens when the election timer fires, whether the server may campaign, whether it still hears a leader (stickiness), whether it is ready to serve, and the transition hooks `enter()` / `exit()` |
+| `NonLeaderState` | What follower and candidate share: an expired election timer starts a PreVote round (§4.2.3); leader contact is judged by the time of the last valid AppendEntries |
+| `FollowerState` | The receiver side of AppendEntries and InstallSnapshot (Figure 2, Figure 13), including the half-received snapshot. Stays the same object when only the term changes |
+| `CandidateState` | One object per term campaigned for: votes for itself, sends RequestVote, counts the grants (separate majorities during joint consensus) |
+| `LeaderState` | One object per term won. Holds the leader's volatile state of Figure 2 (nextIndex, matchIndex) and everything else that exists only while leading: pipelining counters, the leader's disk match, the no-op index, the heartbeat, lease acknowledgements, ReadIndex barriers, a leadership transfer in flight, snapshot transfers. Replication, commit, ReadIndex, lease reads, leadership transfer and the witness hand-over live here |
+
+Transitions go through `RaftNode` only (`transitionTo`, `becomeFollowerLocked`,
+`becomeLeaderLocked`, `startRealElection`), always under the lock: the old role's `exit()` runs,
+the new role is set, then its `enter()` runs. Because a leader's state is a fresh object for every
+term, it cannot leak into the next leadership, and every asynchronous callback a leader registers
+(AppendEntries and InstallSnapshot answers, disk sync, timers) checks one thing: is this object
+still the node's role for the term it was sent in (`LeaderState.leads(term)`)? The role classes are
+package-private and use the context's package-private fields; the public API of `RaftNode` did not
+change. `RaftNode` itself shrank from about 4,200 to about 2,800 lines (including documentation).
+
+Its public surface:
 
 | Area | Methods |
 |---|---|
@@ -330,6 +354,11 @@ after it has committed (§4 errata fix), and its read index never lies below it.
 Guards found in practice and pinned by tests (`ElectionFixesTest`): an election epoch that
 invalidates timer tasks that were already running, a latch that decides a PreVote round once, and
 the boot grace. Details: *Architecture* §4.
+
+In the code each state of the diagram is a class (§5.3): `FollowerState` (which also runs the
+PreVote round, inherited from `NonLeaderState`, while its role stays FOLLOWER), `CandidateState`
+and `LeaderState`. A learner and a witness are followers, candidates and leaders like any server;
+their difference is a property of the node, not a state of its own.
 
 ## 6.3 Writing a command
 
@@ -665,6 +694,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | D12 | (Raftzeit) The tenant / shard unit is the individual user (Raftzeit) | An organisation is too large a unit | Many small state machines; catalog and move by log entries |
 | D13 | (Applications) Eventually consistent between groups; retries in batch jobs, not inline | Groups stay independent; no distributed transactions | Applications show and reconcile pending deliveries |
 | D14 | Spring wiring by `@Bean` only, `@ConditionalOnMissingBean` for extension points | Classes stay framework-free and testable by hand | Wiring lives in one place per module |
+| D15 | Role-dependent behaviour of `RaftNode` by the **State pattern** (`FollowerState`, `CandidateState`, `LeaderState`), one shared lock kept in the context | Removes the `role == LEADER` checks spread over the class; leader-only state cannot outlive its term; smaller, reviewable classes | Role classes are package-private and reach into the context's fields; a transition is only legal through `RaftNode` |
 
 <div class="pagebreak"></div>
 
@@ -689,7 +719,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 
 | Risk / debt | Assessment | Mitigation |
 |---|---|---|
-| `RaftNode` is a large class | Deliberate (one lock, shared invariants), but hard to review | Section-by-section tests; comments name the paper section |
+| `RaftNode` and `LeaderState` are still large classes (about 2,800 and 1,200 lines) | Split by role since D15; the remaining parts share one lock and the log | Section-by-section tests (`RoleStateTest` for the transitions); comments name the paper section |
 | `apply` and catalog `open` run under the node lock | A slow application can cause elections | Keep `apply` short; prepare expensive resources ahead (spare databases) |
 | Lease reads depend on clocks | Large drift could break linearizability of `LEASE` | `READ_INDEX` is the default; NTP required |
 | Revoked tokens valid until expiry | Accepted for availability | Short token lifetimes |
