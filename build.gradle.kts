@@ -12,7 +12,7 @@ plugins {
     id("com.github.johnrengelman.shadow") version "8.1.1"
     // Mutation testing. jacoco above says a line ran; this says whether a test would have
     // noticed had the line been wrong.
-    id("info.solidsoft.pitest") version "1.15.0"
+    id("info.solidsoft.pitest") version "1.19.0"
     // Google Java Style, enforced: spotlessCheck is part of `check`, spotlessApply fixes it.
     id("com.diffplug.spotless") version "8.12.0"
 }
@@ -56,6 +56,9 @@ tasks.named("check") { dependsOn("coverageRatchet") }
 tasks.named("pitest") { finalizedBy("mutationRatchet") }
 
 pitest {
+    // Plugin 1.19.0 (Gradle 9 ready: no ReportingExtension.getBaseDir) would bring a newer PIT
+    // with more mutants; the PIT of before is pinned so that the ratchet's floor still means the same.
+    pitestVersion.set("1.15.0")
     junit5PluginVersion.set("1.2.0")
     targetClasses.set(listOf(
         "com.fbtberger.raft.Quorum*",
