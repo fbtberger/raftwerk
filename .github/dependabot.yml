@@ -1,0 +1,16 @@
+# Dependabot keeps the versions in gradle/libs.versions.toml and the Gradle wrapper current.
+# One grouped pull request per week for minor and patch updates; major updates come one by one,
+# because they usually need code changes (docs: README.md, section "Versions").
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]

@@ -1,0 +1,70 @@
+# The one place for versions in Raftwerk (Gradle version catalog), shared by the root project,
+# nondeterminism-proto and sharding. Build scripts name entries as libs.<alias> and
+# libs.plugins.<alias>; VersionCatalogTest fails the build if a version number appears in a
+# build script. Dependabot (.github/dependabot.yml) opens pull requests against this file.
+
+[versions]
+# Java language level of the toolchain in all three projects.
+java = "17"
+assertj = "3.26.3"
+awaitility = "4.2.1"
+bouncycastle = "1.78.1"
+berkeley-je = "18.3.12"
+google-java-format = "1.28.0"
+grpc = "1.68.1"
+hadoop = "3.3.6"
+jmh = "1.37"
+junit = "5.10.2"
+logback = "1.5.6"
+micrometer = "1.13.0"
+netty = "4.1.108.Final"
+nimbus-jose-jwt = "9.37.3"
+# PIT itself and its JUnit 5 plugin stay pinned: a newer PIT makes more mutants, and the floor in
+# quality-baseline.json would no longer mean the same (see build.gradle.kts, pitest block).
+pit-core = "1.15.0"
+pit-junit5-plugin = "1.2.0"
+protobuf = "4.36.2"
+slf4j = "2.0.12"
+spring = "6.1.6"
+spring-boot = "3.2.5"
+tomcat-annotations = "6.0.53"
+
+[libraries]
+assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+awaitility = { module = "org.awaitility:awaitility", version.ref = "awaitility" }
+bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
+berkeley-je = { module = "com.sleepycat:je", version.ref = "berkeley-je" }
+grpc-inprocess = { module = "io.grpc:grpc-inprocess", version.ref = "grpc" }
+grpc-netty-shaded = { module = "io.grpc:grpc-netty-shaded", version.ref = "grpc" }
+grpc-protobuf = { module = "io.grpc:grpc-protobuf", version.ref = "grpc" }
+grpc-protoc-gen = { module = "io.grpc:protoc-gen-grpc-java", version.ref = "grpc" }
+grpc-stub = { module = "io.grpc:grpc-stub", version.ref = "grpc" }
+hadoop-common = { module = "org.apache.hadoop:hadoop-common", version.ref = "hadoop" }
+jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
+jmh-generator = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
+micrometer-core = { module = "io.micrometer:micrometer-core", version.ref = "micrometer" }
+micrometer-registry-jmx = { module = "io.micrometer:micrometer-registry-jmx", version.ref = "micrometer" }
+micrometer-registry-prometheus = { module = "io.micrometer:micrometer-registry-prometheus", version.ref = "micrometer" }
+netty-codec = { module = "io.netty:netty-codec", version.ref = "netty" }
+netty-handler = { module = "io.netty:netty-handler", version.ref = "netty" }
+netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }
+nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimbus-jose-jwt" }
+protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+protoc = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+spring-boot-autoconfigure = { module = "org.springframework.boot:spring-boot-autoconfigure", version.ref = "spring-boot" }
+spring-context = { module = "org.springframework:spring-context", version.ref = "spring" }
+spring-test = { module = "org.springframework:spring-test", version.ref = "spring" }
+tomcat-annotations-api = { module = "org.apache.tomcat:annotations-api", version.ref = "tomcat-annotations" }
+
+[plugins]
+pitest = { id = "info.solidsoft.pitest", version = "1.19.0" }
+protobuf = { id = "com.google.protobuf", version = "0.9.4" }
+# The maintained successor of com.github.johnrengelman.shadow, which does not run on Gradle 9.
+# 8.3 and not 9.x: 9.x needs Gradle 9, and the Aufwandserfassung builds Raftwerk with Gradle 8.14.
+shadow = { id = "com.gradleup.shadow", version = "8.3.9" }
+spotless = { id = "com.diffplug.spotless", version = "8.12.0" }
