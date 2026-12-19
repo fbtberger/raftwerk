@@ -66,5 +66,5 @@ pitest = { id = "info.solidsoft.pitest", version = "1.19.0" }
 protobuf = { id = "com.google.protobuf", version = "0.10.1" }
 # The maintained successor of com.github.johnrengelman.shadow, which does not run on Gradle 9.
 # 8.3 and not 9.x: 9.x needs Gradle 9, and the Aufwandserfassung builds Raftwerk with Gradle 8.14.
-shadow = { id = "com.gradleup.shadow", version = "8.3.9" }
+shadow = { id = "com.gradleup.shadow", version = "9.6.1" }
 spotless = { id = "com.diffplug.spotless", version = "8.12.0" }
