@@ -21,12 +21,14 @@ import io.micrometer.jmx.JmxConfig;
 import io.micrometer.jmx.JmxMeterRegistry;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
@@ -100,9 +102,20 @@ public class RaftNodeConfiguration {
     return address -> new TimeoutTransport(base.connect(address), config.rpcTimeouts());
   }
 
+  /**
+   * The node's Prometheus registry. Inside a Spring Boot application with the actuator (Raftzeit's
+   * calendar server), the meters go into the application's own {@link PrometheusRegistry}, the one
+   * {@code /actuator/prometheus} reads: with a registry of its own the endpoint answered 200 with
+   * an empty body, because Boot backs off from its PrometheusMeterRegistry when this bean is there
+   * (found by Raftzeit's end-to-end tests, 2026-12-19). A node without the actuator (RaftServer)
+   * gets a registry of its own, as before; the metrics port serves it either way.
+   */
   @Bean
-  public PrometheusMeterRegistry meterRegistry() {
-    return new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+  public PrometheusMeterRegistry meterRegistry(ObjectProvider<PrometheusRegistry> registry) {
+    return new PrometheusMeterRegistry(
+        PrometheusConfig.DEFAULT,
+        registry.getIfAvailable(PrometheusRegistry::new),
+        io.micrometer.core.instrument.Clock.SYSTEM);
   }
 
   @Bean(destroyMethod = "close")
