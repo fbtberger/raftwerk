@@ -9,10 +9,12 @@ plugins {
     `java-library`
     jacoco
     alias(libs.plugins.protobuf)
-    alias(libs.plugins.shadow)
+    // Applied below only when Raftwerk is the root build (see "Fat jar").
+    alias(libs.plugins.shadow) apply false
     // Mutation testing. jacoco above says a line ran; this says whether a test would have
     // noticed had the line been wrong.
-    alias(libs.plugins.pitest)
+    // Applied below only when Raftwerk is the root build (see "Mutation testing").
+    alias(libs.plugins.pitest) apply false
     // Google Java Style, enforced: spotlessCheck is part of `check`, spotlessApply fixes it.
     alias(libs.plugins.spotless)
 }
@@ -52,35 +54,41 @@ apply(from = file("gradle/ratchet.gradle.kts"))
 
 // Coverage is cheap once JaCoCo has run, so its floor is part of `check`.
 tasks.named("check") { dependsOn("coverageRatchet") }
-// The mutation floor is not: a run here takes minutes, so it is checked when it is asked for.
-tasks.named("pitest") { finalizedBy("mutationRatchet") }
 
-pitest {
-    // Plugin 1.19.0 (Gradle 9 ready: no ReportingExtension.getBaseDir) would bring a newer PIT
-    // with more mutants; the PIT of before is pinned so that the ratchet's floor still means the same.
-    pitestVersion.set(libs.versions.pit.core.get())
-    junit5PluginVersion.set(libs.versions.pit.junit5.plugin.get())
-    targetClasses.set(listOf(
-        "com.fbtberger.raft.Quorum*",
-        "com.fbtberger.raft.RaftConfig*",
-        "com.fbtberger.raft.HealthCheck*",
-        "com.fbtberger.raft.KeyValueStateMachine*",
-        "com.fbtberger.raft.InMemoryStorage*",
-        "com.fbtberger.raft.StorageMigration*"
-    ))
-    targetTests.set(listOf(
-        "com.fbtberger.raft.QuorumTest",
-        "com.fbtberger.raft.RaftConfigOfTest",
-        "com.fbtberger.raft.RaftConfigCopyTest",
-        "com.fbtberger.raft.HealthCheckTest",
-        "com.fbtberger.raft.KeyValueStateMachineTest",
-        "com.fbtberger.raft.KeyValueStateMachineCowTest",
-        "com.fbtberger.raft.InMemoryStorageContractTest",
-        "com.fbtberger.raft.StorageMigrationTest"
-    ))
-    outputFormats.set(listOf("XML", "HTML"))
-    timestampedReports.set(false)
-    threads.set(2)
+// Mutation testing only when Raftwerk is built on its own: builds that include Raftwerk
+// (Raftzeit, the Aufwandserfassung, Raftspiel) never run it, and the PIT plugin still calls an API
+// that Gradle 9 deprecates (Configuration.setVisible), which those builds treat as an error.
+if (gradle.parent == null) {
+    apply(plugin = "info.solidsoft.pitest")
+    // The mutation floor is not part of `check`: a run takes minutes, so it is checked when asked.
+    tasks.named("pitest") { finalizedBy("mutationRatchet") }
+    configure<info.solidsoft.gradle.pitest.PitestPluginExtension> {
+        // Plugin 1.19.0 (Gradle 9 ready: no ReportingExtension.getBaseDir) would bring a newer PIT
+        // with more mutants; the PIT of before is pinned so that the ratchet's floor still means the same.
+        pitestVersion.set(libs.versions.pit.core.get())
+        junit5PluginVersion.set(libs.versions.pit.junit5.plugin.get())
+        targetClasses.set(listOf(
+            "com.fbtberger.raft.Quorum*",
+            "com.fbtberger.raft.RaftConfig*",
+            "com.fbtberger.raft.HealthCheck*",
+            "com.fbtberger.raft.KeyValueStateMachine*",
+            "com.fbtberger.raft.InMemoryStorage*",
+            "com.fbtberger.raft.StorageMigration*"
+        ))
+        targetTests.set(listOf(
+            "com.fbtberger.raft.QuorumTest",
+            "com.fbtberger.raft.RaftConfigOfTest",
+            "com.fbtberger.raft.RaftConfigCopyTest",
+            "com.fbtberger.raft.HealthCheckTest",
+            "com.fbtberger.raft.KeyValueStateMachineTest",
+            "com.fbtberger.raft.KeyValueStateMachineCowTest",
+            "com.fbtberger.raft.InMemoryStorageContractTest",
+            "com.fbtberger.raft.StorageMigrationTest"
+        ))
+        outputFormats.set(listOf("XML", "HTML"))
+        timestampedReports.set(false)
+        threads.set(2)
+    }
 }
 
 group = "com.fbtberger"
@@ -251,9 +259,16 @@ allprojects {
 // com.gradleup.shadow (the successor that runs on Gradle 9) excludes duplicate entries before
 // mergeServiceFiles() sees them: without INCLUDE the jar again declared only the 'unix' resolver.
 // INCLUDE is what the old plugin did; the merge then gets every copy of the service files.
-tasks.shadowJar {
-    duplicatesStrategy = DuplicatesStrategy.INCLUDE
-    mergeServiceFiles()
+//
+// Only when Raftwerk is built on its own: the fat jar is its own deliverable (README, Docker), and
+// builds that include Raftwerk (Raftzeit, the Aufwandserfassung, Raftspiel) never use it. Shadow
+// 8.3 still calls an API that Gradle 9 deprecates, and those builds fail on any deprecation.
+if (gradle.parent == null) {
+    apply(plugin = "com.gradleup.shadow")
+    tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+        mergeServiceFiles()
+    }
 }
 
 // ---------------------------------------------------------------------------
