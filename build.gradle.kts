@@ -248,9 +248,9 @@ allprojects {
 // the tests are unaffected, which is why this survived: nothing that runs in CI goes through the
 // shaded artifact.
 //
-// Shadow 9 (com.gradleup.shadow, the plugin that runs on Gradle 9) excludes duplicate entries by
-// default, before mergeServiceFiles() sees them: the jar again declared only the 'unix' resolver.
-// INCLUDE is what Shadow 8 did; the merge then gets every copy of the service files.
+// com.gradleup.shadow (the successor that runs on Gradle 9) excludes duplicate entries before
+// mergeServiceFiles() sees them: without INCLUDE the jar again declared only the 'unix' resolver.
+// INCLUDE is what the old plugin did; the merge then gets every copy of the service files.
 tasks.shadowJar {
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
     mergeServiceFiles()
