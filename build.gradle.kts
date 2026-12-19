@@ -8,13 +8,15 @@ plugins {
     // fbtberger-raft-nondeterminism-proto, so that one dependency is `api`.
     `java-library`
     jacoco
-    id("com.google.protobuf") version "0.9.4"
-    id("com.github.johnrengelman.shadow") version "8.1.1"
+    alias(libs.plugins.protobuf)
+    // Applied below only when Raftwerk is the root build (see "Fat jar").
+    alias(libs.plugins.shadow) apply false
     // Mutation testing. jacoco above says a line ran; this says whether a test would have
     // noticed had the line been wrong.
-    id("info.solidsoft.pitest") version "1.19.0"
+    // Applied below only when Raftwerk is the root build (see "Mutation testing").
+    alias(libs.plugins.pitest) apply false
     // Google Java Style, enforced: spotlessCheck is part of `check`, spotlessApply fixes it.
-    id("com.diffplug.spotless") version "8.12.0"
+    alias(libs.plugins.spotless)
 }
 
 // ── Code style ────────────────────────────────────────────────────────────────
@@ -31,7 +33,7 @@ allprojects {
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
         java {
             target("src/*/java/**/*.java")
-            googleJavaFormat("1.28.0")
+            googleJavaFormat(rootProject.libs.versions.google.java.format.get())
         }
     }
 }
@@ -52,35 +54,41 @@ apply(from = file("gradle/ratchet.gradle.kts"))
 
 // Coverage is cheap once JaCoCo has run, so its floor is part of `check`.
 tasks.named("check") { dependsOn("coverageRatchet") }
-// The mutation floor is not: a run here takes minutes, so it is checked when it is asked for.
-tasks.named("pitest") { finalizedBy("mutationRatchet") }
 
-pitest {
-    // Plugin 1.19.0 (Gradle 9 ready: no ReportingExtension.getBaseDir) would bring a newer PIT
-    // with more mutants; the PIT of before is pinned so that the ratchet's floor still means the same.
-    pitestVersion.set("1.15.0")
-    junit5PluginVersion.set("1.2.0")
-    targetClasses.set(listOf(
-        "com.fbtberger.raft.Quorum*",
-        "com.fbtberger.raft.RaftConfig*",
-        "com.fbtberger.raft.HealthCheck*",
-        "com.fbtberger.raft.KeyValueStateMachine*",
-        "com.fbtberger.raft.InMemoryStorage*",
-        "com.fbtberger.raft.StorageMigration*"
-    ))
-    targetTests.set(listOf(
-        "com.fbtberger.raft.QuorumTest",
-        "com.fbtberger.raft.RaftConfigOfTest",
-        "com.fbtberger.raft.RaftConfigCopyTest",
-        "com.fbtberger.raft.HealthCheckTest",
-        "com.fbtberger.raft.KeyValueStateMachineTest",
-        "com.fbtberger.raft.KeyValueStateMachineCowTest",
-        "com.fbtberger.raft.InMemoryStorageContractTest",
-        "com.fbtberger.raft.StorageMigrationTest"
-    ))
-    outputFormats.set(listOf("XML", "HTML"))
-    timestampedReports.set(false)
-    threads.set(2)
+// Mutation testing only when Raftwerk is built on its own: builds that include Raftwerk
+// (Raftzeit, the Aufwandserfassung, Raftspiel) never run it, and the PIT plugin still calls an API
+// that Gradle 9 deprecates (Configuration.setVisible), which those builds treat as an error.
+if (gradle.parent == null) {
+    apply(plugin = "info.solidsoft.pitest")
+    // The mutation floor is not part of `check`: a run takes minutes, so it is checked when asked.
+    tasks.named("pitest") { finalizedBy("mutationRatchet") }
+    configure<info.solidsoft.gradle.pitest.PitestPluginExtension> {
+        // Plugin 1.19.0 (Gradle 9 ready: no ReportingExtension.getBaseDir) would bring a newer PIT
+        // with more mutants; the PIT of before is pinned so that the ratchet's floor still means the same.
+        pitestVersion.set(libs.versions.pit.core.get())
+        junit5PluginVersion.set(libs.versions.pit.junit5.plugin.get())
+        targetClasses.set(listOf(
+            "com.fbtberger.raft.Quorum*",
+            "com.fbtberger.raft.RaftConfig*",
+            "com.fbtberger.raft.HealthCheck*",
+            "com.fbtberger.raft.KeyValueStateMachine*",
+            "com.fbtberger.raft.InMemoryStorage*",
+            "com.fbtberger.raft.StorageMigration*"
+        ))
+        targetTests.set(listOf(
+            "com.fbtberger.raft.QuorumTest",
+            "com.fbtberger.raft.RaftConfigOfTest",
+            "com.fbtberger.raft.RaftConfigCopyTest",
+            "com.fbtberger.raft.HealthCheckTest",
+            "com.fbtberger.raft.KeyValueStateMachineTest",
+            "com.fbtberger.raft.KeyValueStateMachineCowTest",
+            "com.fbtberger.raft.InMemoryStorageContractTest",
+            "com.fbtberger.raft.StorageMigrationTest"
+        ))
+        outputFormats.set(listOf("XML", "HTML"))
+        timestampedReports.set(false)
+        threads.set(2)
+    }
 }
 
 group = "com.fbtberger"
@@ -88,7 +96,7 @@ version = "1.0.0"
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(17))
+        languageVersion.set(JavaLanguageVersion.of(libs.versions.java.get().toInt()))
     }
 }
 
@@ -96,45 +104,41 @@ repositories {
     mavenCentral()
 }
 
-val grpcVersion = "1.68.1"
-val protobufVersion = "4.36.2"
-val springVersion = "6.1.6"
-val micrometerVersion = "1.13.0"
-val nettyVersion = "4.1.108.Final"
+// Versions: gradle/libs.versions.toml (version catalog), kept current by Dependabot.
 
 dependencies {
     // Protocol Buffers
-    implementation("com.google.protobuf:protobuf-java:$protobufVersion")
+    implementation(libs.protobuf.java)
     // The value issuer's messages and field options (com.fbtberger.raft.nondeterminism.proto).
     api(project(":fbtberger-raft-nondeterminism-proto"))
     // Several Raft groups: which group holds a key. Small and dependency-free; see sharding/.
     api(project(":fbtberger-raft-sharding"))
 
     // gRPC
-    implementation("io.grpc:grpc-netty-shaded:$grpcVersion")
-    implementation("io.grpc:grpc-protobuf:$grpcVersion")
-    implementation("io.grpc:grpc-stub:$grpcVersion")
-    compileOnly("org.apache.tomcat:annotations-api:6.0.53")
+    implementation(libs.grpc.netty.shaded)
+    implementation(libs.grpc.protobuf)
+    implementation(libs.grpc.stub)
+    compileOnly(libs.tomcat.annotations.api)
 
     // Berkeley DB
-    implementation("com.sleepycat:je:18.3.12")
+    implementation(libs.berkeley.je)
 
     // Spring IoC
-    implementation("org.springframework:spring-context:$springVersion")
-    compileOnly("org.springframework.boot:spring-boot-autoconfigure:3.2.5")
+    implementation(libs.spring.context)
+    compileOnly(libs.spring.boot.autoconfigure)
 
     // Micrometer metrics
-    implementation("io.micrometer:micrometer-core:$micrometerVersion")
-    implementation("io.micrometer:micrometer-registry-prometheus:$micrometerVersion")
-    implementation("io.micrometer:micrometer-registry-jmx:$micrometerVersion")
+    implementation(libs.micrometer.core)
+    implementation(libs.micrometer.registry.prometheus)
+    implementation(libs.micrometer.registry.jmx)
 
     // Netty (raw TCP transport)
-    implementation("io.netty:netty-transport:$nettyVersion")
-    implementation("io.netty:netty-handler:$nettyVersion")
-    implementation("io.netty:netty-codec:$nettyVersion")
+    implementation(libs.netty.transport)
+    implementation(libs.netty.handler)
+    implementation(libs.netty.codec)
 
     // Hadoop RPC transport
-    implementation("org.apache.hadoop:hadoop-common:3.3.6") {
+    implementation(libs.hadoop.common) {
         exclude(group = "org.slf4j")
         exclude(group = "ch.qos.logback")
         exclude(group = "log4j")
@@ -151,34 +155,35 @@ dependencies {
     // Keycloak access tokens on the client channel: JWT signature and claim checks.
     // Named explicitly although hadoop-common already brings it in, so that removing
     // the Hadoop transport one day cannot silently remove authorisation.
-    implementation("com.nimbusds:nimbus-jose-jwt:9.37.3")
+    implementation(libs.nimbus.jose.jwt)
 
     // Logging
-    implementation("org.slf4j:slf4j-api:2.0.12")
-    runtimeOnly("ch.qos.logback:logback-classic:1.5.6")
+    implementation(libs.slf4j.api)
+    runtimeOnly(libs.logback.classic)
 
     // Test
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    testImplementation("org.springframework:spring-test:$springVersion")
-    testImplementation("io.grpc:grpc-inprocess:$grpcVersion")
-    testImplementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
-    testImplementation("org.awaitility:awaitility:4.2.1")
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter)
+    testImplementation(libs.spring.test)
+    testImplementation(libs.grpc.inprocess)
+    testImplementation(libs.bcpkix)
+    testImplementation(libs.awaitility)
     // The value issuer tests (com.fbtberger.raft.nondeterminism) came from fbtberger-common with AssertJ.
-    testImplementation("org.assertj:assertj-core:3.26.3")
+    testImplementation(libs.assertj.core)
     // Visible to tests that assert on what a node logged: a refusal nobody can read is the
     // defect RefusedVoteSaysWhyTest exists for. At runtime this is already the backend.
-    testImplementation("ch.qos.logback:logback-classic:1.5.6")
-    testImplementation("org.openjdk.jmh:jmh-core:1.37")
-    testAnnotationProcessor("org.openjdk.jmh:jmh-generator-annprocess:1.37")
+    testImplementation(libs.logback.classic)
+    testImplementation(libs.jmh.core)
+    testAnnotationProcessor(libs.jmh.generator)
 }
 
 protobuf {
     protoc {
-        artifact = "com.google.protobuf:protoc:$protobufVersion"
+        artifact = libs.protoc.get().toString()
     }
     plugins {
         create("grpc") {
-            artifact = "io.grpc:protoc-gen-grpc-java:$grpcVersion"
+            artifact = libs.grpc.protoc.gen.get().toString()
         }
     }
     generateProtoTasks {
@@ -250,8 +255,20 @@ allprojects {
 // -- i.e. the `java -jar ...-all.jar` path in the README could not have worked. The plain jar and
 // the tests are unaffected, which is why this survived: nothing that runs in CI goes through the
 // shaded artifact.
-tasks.shadowJar {
-    mergeServiceFiles()
+//
+// com.gradleup.shadow (the successor that runs on Gradle 9) excludes duplicate entries before
+// mergeServiceFiles() sees them: without INCLUDE the jar again declared only the 'unix' resolver.
+// INCLUDE is what the old plugin did; the merge then gets every copy of the service files.
+//
+// Only when Raftwerk is built on its own: the fat jar is its own deliverable (README, Docker), and
+// builds that include Raftwerk (Raftzeit, the Aufwandserfassung, Raftspiel) never use it. Shadow
+// 8.3 still calls an API that Gradle 9 deprecates, and those builds fail on any deprecation.
+if (gradle.parent == null) {
+    apply(plugin = "com.gradleup.shadow")
+    tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+        mergeServiceFiles()
+    }
 }
 
 // ---------------------------------------------------------------------------

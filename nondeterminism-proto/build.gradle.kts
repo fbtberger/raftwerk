@@ -21,24 +21,24 @@ group = "com.fbtberger"
 version = "1.0.0"
 
 java {
-    toolchain { languageVersion.set(JavaLanguageVersion.of(17)) }
+    toolchain { languageVersion.set(JavaLanguageVersion.of(libs.versions.java.get().toInt())) }
 }
 
 repositories {
     mavenCentral()
 }
 
-val protobufVersion = "4.36.2"
+// Versions: ../gradle/libs.versions.toml (the root project's catalog).
 
 dependencies {
     // `api`: the generated option classes extend protobuf's, and a consumer's generated
     // command classes reference them.
-    api("com.google.protobuf:protobuf-java:$protobufVersion")
+    api(libs.protobuf.java)
 }
 
 protobuf {
     protoc {
-        artifact = "com.google.protobuf:protoc:$protobufVersion"
+        artifact = libs.protoc.get().toString()
     }
 }
 

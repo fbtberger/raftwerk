@@ -133,7 +133,7 @@ object Ratchet {
 
 // ── The tasks ─────────────────────────────────────────────────────────────────
 
-val coverageRatchet by tasks.registering {
+val coverageRatchet = tasks.register("coverageRatchet") {
     group = "verification"
     description = "Fails if line coverage dropped below quality-baseline.json."
 
@@ -184,7 +184,7 @@ val coverageRatchet by tasks.registering {
     }
 }
 
-val mutationRatchet by tasks.registering {
+val mutationRatchet = tasks.register("mutationRatchet") {
     group = "verification"
     description = "Fails if the mutation score dropped below quality-baseline.json."
 

@@ -336,6 +336,26 @@ stickiness decides whether it wins. `ElectionFixesTest` pins each one.
 
 This produces a shadow JAR at `build/libs/fbtberger-raft-1.0.0-all.jar`.
 
+## Versions
+
+All versions (libraries, Gradle plugins, the Java level, google-java-format, the pinned PIT)
+live in one file, `gradle/libs.versions.toml`, the Gradle version catalog shared by the root
+project, `nondeterminism-proto` and `sharding`. Build scripts name them only as `libs.<alias>`;
+`VersionCatalogTest` fails the build if a version number appears in a build script. The Gradle
+wrapper is 9.9. Projects that include Raftwerk as a composite build (Raftzeit, the
+Aufwandserfassung, Raftspiel) build it with their own Gradle, from 8.8 to 9.9, and some fail on
+any Gradle deprecation. Hence:
+
+- the shadow plugin is `com.gradleup.shadow` 8.3 (runs on Gradle 8 and 9; 9.x needs Gradle 9),
+- the fat jar (shadow) and mutation testing (PIT) are applied only when Raftwerk is the root
+  build: both plugins still call an API that Gradle 9 deprecates, and no including build uses them,
+- the protobuf plugin is 0.10 (0.9 uses deprecated dependency notation). Including builds that
+  apply the protobuf plugin themselves should use the same version.
+
+Dependabot (`.github/dependabot.yml`) checks the catalog and the wrapper every Monday morning and
+opens one grouped pull request for minor and patch updates and one per major update. A Dependabot
+pull request is merged only with a green build, like any other change.
+
 ## Build speed
 
 `gradle.properties` switches on three Gradle features, and the build script spreads the tests:
