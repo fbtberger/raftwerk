@@ -18,7 +18,7 @@ junit = "5.10.2"
 logback = "1.5.6"
 micrometer = "1.13.0"
 netty = "4.1.108.Final"
-nimbus-jose-jwt = "9.37.3"
+nimbus-jose-jwt = "10.11.1"
 # PIT itself and its JUnit 5 plugin stay pinned: a newer PIT makes more mutants, and the floor in
 # quality-baseline.json would no longer mean the same (see build.gradle.kts, pitest block).
 pit-core = "1.15.0"
