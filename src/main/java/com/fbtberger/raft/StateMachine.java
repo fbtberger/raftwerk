@@ -7,6 +7,13 @@ package com.fbtberger.raft;
 /**
  * The replicated state machine that Raft drives (paper, Section 2): every server applies exactly
  * the same sequence of committed commands, in the same order, so they all end up in the same state.
+ *
+ * <p><b>Threads.</b> {@code RaftNode} calls {@link #apply}, the snapshot capture ({@link
+ * #prepareCowSnapshot}, {@link #prepareSnapshotWriter}) and {@link #restoreSnapshot} on one thread
+ * of its own, the apply thread ({@code raft-apply-<id>}), one call after the other and never under
+ * the Raft lock. So {@code apply} may take its time -- a database transaction, say -- without
+ * delaying heartbeats, votes or AppendEntries answers; it only delays the entries after it. {@link
+ * #read} is the exception and runs on the caller's thread, see there.
  */
 public interface StateMachine {
 
@@ -90,17 +97,17 @@ public interface StateMachine {
 
   /**
    * Copy-on-write snapshot capture: returns a supplier that, when called later (possibly on a
-   * different thread, without the Raft lock), produces the serialized snapshot bytes. The method
-   * itself must be fast (O(1) or shallow-copy) because it runs under the Raft lock; the expensive
-   * serialization is deferred to the supplier.
+   * different thread), produces the serialized snapshot bytes. The method itself should be fast
+   * (O(1) or shallow-copy) because it runs on the apply thread, between two entries, and no entry
+   * is applied while it runs; the expensive serialization is deferred to the supplier.
    *
    * <p>The default implementation eagerly serializes via {@link #takeSnapshot()}, which is correct
-   * but blocks the lock for the duration of serialization. Implementations with large state should
-   * override this to capture a lightweight copy-on-write reference and serialize lazily.
+   * but holds up applying for the duration of serialization. Implementations with large state
+   * should override this to capture a lightweight copy-on-write reference and serialize lazily.
    *
    * <h2>The contract — and it is a safety contract, not a performance one</h2>
    *
-   * {@code RaftNode} calls this under the Raft lock, in the same breath as reading the index the
+   * {@code RaftNode} calls this on the apply thread, in the same breath as reading the index the
    * snapshot will be labelled with:
    *
    * <pre>
@@ -165,9 +172,9 @@ public interface StateMachine {
 
   /**
    * The streaming form of {@link #prepareCowSnapshot()}, under the same contract -- and it is the
-   * safety contract described there, not a performance one: this method runs under the Raft lock
-   * and must capture the state as of now; the returned writer runs later on another thread and must
-   * write exactly that captured state.
+   * safety contract described there, not a performance one: this method runs on the apply thread,
+   * between two entries, and must capture the state as of now; the returned writer runs later on
+   * another thread and must write exactly that captured state.
    */
   default SnapshotWriter prepareSnapshotWriter() {
     java.util.function.Supplier<byte[]> captured = prepareCowSnapshot();

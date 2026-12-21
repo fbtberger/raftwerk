@@ -231,18 +231,15 @@ final class FollowerState extends NonLeaderState {
 
       if (request.getDone()) {
         snapshotReceiver = null;
-        byte[] sessionData = receiver.commit();
-        node.restoreStateMachineFromStoredSnapshot();
-        // The table belongs to the same index as the state it sits beside.
-        // Keeping our own would pair the leader's state with our older idea of
-        // which commands produced it.
-        node.clientSessions.restore(sessionData);
-
+        receiver.commit();
         if (receiver.lastIncludedIndex > node.commitIndex.get()) {
           node.commitIndex.set(receiver.lastIncludedIndex);
         }
-        node.lastApplied.set(Math.max(node.lastApplied.get(), receiver.lastIncludedIndex));
         node.recomputeEffectiveConfiguration();
+        // The state machines and the session table that goes with them are restored by
+        // the apply thread, which owns them: it finds the stored snapshot beyond what it
+        // has applied before it takes the next entry from the log.
+        node.signalApply();
 
         node.metrics.snapshotInstalled();
         node.log(

@@ -40,7 +40,8 @@ import java.util.TreeMap;
  * whose retry is still in flight while {@value #MAX_SESSIONS} other clients commit loses its
  * protection for that one retry.
  *
- * <p>Not thread-safe; {@code RaftNode} touches it only under its lock.
+ * <p>Written by {@code RaftNode}'s apply thread only; {@link #size} is asked from anywhere, so
+ * every method holds the monitor.
  */
 final class ClientSessions {
 
@@ -84,7 +85,7 @@ final class ClientSessions {
    * Looks a committed command up and takes note of the client's acknowledgement. Must be called for
    * every tagged entry, in log order, on every server.
    */
-  Lookup begin(String clientId, long sequence, long ackedSequence) {
+  synchronized Lookup begin(String clientId, long sequence, long ackedSequence) {
     Session session = sessions.get(clientId);
     if (session == null) {
       session = new Session();
@@ -103,14 +104,14 @@ final class ClientSessions {
   }
 
   /** Remembers the result of a command {@link #begin} reported as {@link Kind#NEW}. */
-  void record(String clientId, long sequence, byte[] result) {
+  synchronized void record(String clientId, long sequence, byte[] result) {
     Session session = sessions.get(clientId);
     if (session != null) {
       session.results.put(sequence, result == null ? new byte[0] : result);
     }
   }
 
-  int size() {
+  synchronized int size() {
     return sessions.size();
   }
 
@@ -123,7 +124,7 @@ final class ClientSessions {
   }
 
   /** The whole table, least recently used first, for a snapshot. */
-  byte[] toBytes() {
+  synchronized byte[] toBytes() {
     ClientSessionTable.Builder table = ClientSessionTable.newBuilder();
     for (Map.Entry<String, Session> e : sessions.entrySet()) {
       ClientSession.Builder session =
@@ -145,7 +146,7 @@ final class ClientSessions {
    * Replaces the table with what a snapshot holds. Empty input is an empty table, which is what a
    * snapshot written before sessions existed carries.
    */
-  void restore(byte[] data) {
+  synchronized void restore(byte[] data) {
     sessions.clear();
     if (data == null || data.length == 0) {
       return;

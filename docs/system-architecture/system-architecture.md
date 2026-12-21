@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.1 · 18 December 2026"
+date: "Version 1.2 · 21 December 2026"
 ---
 
 <div class="docinfo">
@@ -11,7 +11,7 @@ date: "Version 1.1 · 18 December 2026"
 |---|---|
 | **Product** | Raftwerk (repository `fbtberger/raftwerk`, artifact `com.fbtberger:fbtberger-raft` 1.0.0) |
 | **Licence** | Apache License 2.0 |
-| **Code base described** | `master` at merge of PR 25 (Google Java Style), 6 December 2026 |
+| **Code base described** | `master` of 21 December 2026 (apply thread, decision D16) |
 | **Audience** | Developers who build on Raftwerk, architects who evaluate it, operators who run it |
 | **Structure** | arc42, sections 1 to 12, plus appendices |
 | **Diagrams** | UML (PlantUML sources in `docs/system-architecture/*.puml` and `docs/*.puml`) |
@@ -229,6 +229,36 @@ still the node's role for the term it was sent in (`LeaderState.leads(term)`)? T
 package-private and use the context's package-private fields; the public API of `RaftNode` did not
 change. `RaftNode` itself shrank from about 4,200 to about 2,800 lines (including documentation).
 
+**Apply thread (since version 1.2).** Committed entries are not applied in the stack of whoever
+moved the commit index -- the follower's AppendEntries handler, the leader's commit -- but on one
+thread per node, `raft-apply-<id>`, and **without the Raft lock** (decision D16). The RPC handler
+stores the entries, moves `commitIndex` and calls `signalApply()`, which only queues a drain
+(signals that arrive meanwhile are folded into it) and returns; the handler answers at once. The
+apply thread takes a batch of at most 256 committed entries from the log under the lock, releases
+it, and hands the entries to their state machines in log order. A slow `apply` therefore delays
+only the entries after it and the reads that wait for them -- no longer heartbeats, votes and
+AppendEntries answers, so it can no longer cause an election.
+
+Everything that touches state machine state for writing runs on this one thread: `apply`, the
+client session table, the copy-on-write capture for a snapshot, and the restore from a snapshot
+installed from the leader (the handler only stores the snapshot; the apply thread notices that
+the stored snapshot lies beyond `lastApplied` before it takes the next batch). Two things still
+take the lock briefly from the apply thread: a committed configuration entry (the leader proposes
+C_new or steps down) and reading the term and configuration that label a snapshot.
+
+`lastApplied` is an `AppliedIndex`: it moves only **after** the state machine has applied the
+entry, so whoever reads index *n* finds the effect of entry *n*. Callers that need the state at an
+index -- a ReadIndex barrier, a follower read, a single-node read -- get a future from
+`awaitApplied(n)`, which the apply thread completes the moment it gets there. Nobody polls any
+more (before, those callers looked every 2 to 5 ms on the two timer threads).
+
+A state machine that prepares commands on the leader (`LeaderPreparation`, e.g. the catalog and
+the value issuer) compares in `prepare` with what it has applied. Because `prepare` runs under the
+Raft lock and `apply` now runs without it, `RaftNode` holds the state machine's own monitor around
+`prepare`, `appended`, `leadershipLost` and `apply` of that state machine, so they never overlap.
+
+![Applying committed entries on the apply thread](apply-thread.svg){width=100%}
+
 Its public surface:
 
 | Area | Methods |
@@ -368,8 +398,8 @@ their difference is a property of the node, not a state of its own.
 2. A follower answers with the leader hint; the client goes there. An overloaded leader answers `overloaded` with `retry_after_ms`.
 3. The leader checks the name (unknown, retired or frozen names are refused before the append) and lets the state machine prepare the command (§5.4). A preparing state machine may stamp values into it or refuse it; nothing is appended then.
 4. The leader appends without waiting for its own fsync and sends `AppendEntries` to all followers at once (batched, pipelined). It counts itself towards the majority only when its own fsync has completed.
-5. With a majority the entry is committed. Every server, leader and followers alike, applies committed entries in log order: the session table decides `NEW` (apply, record the result), `DUPLICATE` (return the recorded result, do not apply) or `STALE` (refuse).
-6. The leader answers the client with the state machine's result.
+5. With a majority the entry is committed. Every server, leader and followers alike, applies committed entries in log order on its apply thread, without the Raft lock (§5.3): the session table decides `NEW` (apply, record the result), `DUPLICATE` (return the recorded result, do not apply) or `STALE` (refuse).
+6. The leader's apply thread completes the client's future with the state machine's result; the service answers the client.
 
 ![Replication with parallel disk writes and pipelining](../replication.png){width=80%}
 
@@ -390,11 +420,13 @@ read and the client tries the next node; it never answers from possibly stale st
 ## 6.5 Snapshots and log compaction
 
 After `snapshot.threshold` applied entries a node takes a snapshot on its own (§7 of the paper).
-`prepareSnapshotWriter()` captures the state under the lock (copy-on-write); a background thread
+`prepareSnapshotWriter()` captures the state on the apply thread between two entries
+(copy-on-write, without the Raft lock); a background thread
 streams it into `RaftStorage.beginSnapshot`; the snapshot replaces the stored one only on commit
 and only if it is newer. The log before it is then compacted. A follower that is too far behind
 receives the snapshot in chunks (default 1 MB, one per heartbeat), writes each chunk to its own
-storage and restores the state machines from the stream at the end. Client sessions and the
+storage; at the end the apply thread restores the state machines from the stored stream before it
+applies the next entry. Client sessions and the
 cluster configuration travel with the snapshot. A snapshot costs one chunk of memory whatever
 the size of the state; one payload is limited to 2 GiB.
 
@@ -570,15 +602,20 @@ Raftwerk makes the rules explicit:
 
 ## 8.3 Concurrency model
 
-* One `ReentrantLock` per node guards all Raft state. RPC handlers, timers, client calls and
-  apply take it; nothing blocks on I/O to a peer while holding it.
+* One `ReentrantLock` per node guards all Raft state. RPC handlers, timers and client calls take
+  it; nothing blocks on I/O to a peer while holding it.
 * A scheduler with two threads per node runs heartbeats and election timers; an election epoch
   makes timer tasks that were cancelled too late harmless.
-* `apply` runs under the lock, in log order. Consequence for applications: a slow `apply` (or a
-  slow `open` of a catalog provider) delays heartbeats and can cause elections. Raftzeit keeps
-  pre-migrated spare databases for exactly that reason.
+* `apply` runs on one apply thread per node (`raft-apply-<id>`), in log order, **without** the
+  lock (D16). A slow `apply` (or a slow `open` of a catalog provider) delays the entries after it
+  and the reads waiting for them, not heartbeats and votes. The applied index moves only after the
+  state machine holds the entry; waiting reads are completed by the apply thread, not polled.
+* `prepare` of a `LeaderPreparation` state machine (under the lock) and its `apply` (on the apply
+  thread) are kept apart by the state machine's monitor. A `prepare` that meets a running `apply`
+  of the same state machine waits for it while holding the lock, so such state machines keep
+  `apply` short; the catalog and the value issuer do.
 * Snapshots are serialised and written on a separate single-thread executor; the state is
-  captured under the lock (copy-on-write).
+  captured on the apply thread between two entries (copy-on-write).
 * The leader's own fsync runs in the background; peer RPCs are asynchronous
   (`CompletableFuture`).
 
@@ -695,6 +732,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | D13 | (Applications) Eventually consistent between groups; retries in batch jobs, not inline | Groups stay independent; no distributed transactions | Applications show and reconcile pending deliveries |
 | D14 | Spring wiring by `@Bean` only, `@ConditionalOnMissingBean` for extension points | Classes stay framework-free and testable by hand | Wiring lives in one place per module |
 | D15 | Role-dependent behaviour of `RaftNode` by the **State pattern** (`FollowerState`, `CandidateState`, `LeaderState`), one shared lock kept in the context | Removes the `role == LEADER` checks spread over the class; leader-only state cannot outlive its term; smaller, reviewable classes | Role classes are package-private and reach into the context's fields; a transition is only legal through `RaftNode` |
+| D16 | Committed entries are applied on **one apply thread per node, without the Raft lock**; the applied index moves after the state machine holds the entry and wakes waiting reads | A slow `apply` (database transaction) must not delay heartbeats and votes and cause elections; reads waiting for an index are told instead of polling | Snapshot capture and restore move to the apply thread too; tests that drive RPC handlers by hand wait for the apply thread; preparing state machines are kept apart from their `apply` by their monitor |
 
 <div class="pagebreak"></div>
 
@@ -720,7 +758,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | Risk / debt | Assessment | Mitigation |
 |---|---|---|
 | `RaftNode` and `LeaderState` are still large classes (about 2,800 and 1,200 lines) | Split by role since D15; the remaining parts share one lock and the log | Section-by-section tests (`RoleStateTest` for the transitions); comments name the paper section |
-| `apply` and catalog `open` run under the node lock | A slow application can cause elections | Keep `apply` short; prepare expensive resources ahead (spare databases) |
+| A slow `apply` or catalog `open` | Since D16 it no longer holds the node lock and cannot cause elections, but it delays every later entry, the client answers and the reads waiting for them; for a `LeaderPreparation` state machine it also delays `prepare`, which holds the lock | Keep `apply` short; prepare expensive resources ahead (spare databases); `raft.node.commit.index` minus `raft.node.last.applied` shows the backlog |
 | Lease reads depend on clocks | Large drift could break linearizability of `LEASE` | `READ_INDEX` is the default; NTP required |
 | Revoked tokens valid until expiry | Accepted for availability | Short token lifetimes |
 | Session table bound 4,096 clients | A retry can lose protection if more clients are active meanwhile | Bound is a constant to stay deterministic; documented |

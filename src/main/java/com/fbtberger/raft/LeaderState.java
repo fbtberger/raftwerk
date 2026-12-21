@@ -872,11 +872,22 @@ final class LeaderState extends RoleState {
   private void checkReadBarriers() {
     pendingReadBarriers.removeIf(
         barrier -> {
-          if (confirmsLeadership(barrier) && node.lastApplied.get() >= barrier.readIndex) {
-            barrier.future.complete(barrier.readIndex);
-            return true;
+          if (!confirmsLeadership(barrier)) {
+            return false;
           }
-          return false;
+          // Confirmed: what is left is local, the state machine catching up to the read
+          // index. The apply thread completes it the moment it gets there -- at once,
+          // here, if it already has -- instead of the next heartbeat answer finding out.
+          node.awaitApplied(barrier.readIndex)
+              .whenComplete(
+                  (ignored, failure) -> {
+                    if (failure != null) {
+                      barrier.future.completeExceptionally(failure);
+                    } else {
+                      barrier.future.complete(barrier.readIndex);
+                    }
+                  });
+          return true;
         });
   }
 

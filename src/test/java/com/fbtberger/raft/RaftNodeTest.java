@@ -307,6 +307,7 @@ class RaftNodeTest {
                 .setDone(done)
                 .build();
         receiver.handleInstallSnapshot(req);
+        receiver.awaitApplyIdle();
         offset += len;
       }
 
@@ -363,6 +364,7 @@ class RaftNodeTest {
             .setLeaderCommit(0)
             .build();
     AppendEntriesResponse resp = node.handleAppendEntries(req);
+    node.awaitApplyIdle();
     assertFalse(resp.getSuccess());
   }
 
@@ -387,6 +389,7 @@ class RaftNodeTest {
             .setLeaderCommit(0)
             .build();
     AppendEntriesResponse resp = node.handleAppendEntries(req);
+    node.awaitApplyIdle();
     assertFalse(resp.getSuccess());
   }
 
@@ -414,6 +417,7 @@ class RaftNodeTest {
               .setLeaderCommit(0)
               .build();
       AppendEntriesResponse resp = follower.handleAppendEntries(req);
+      follower.awaitApplyIdle();
       assertTrue(resp.getSuccess());
       assertEquals(higherTerm, followerStore.getCurrentTerm());
       assertEquals(ServerRole.FOLLOWER, follower.role());
@@ -449,6 +453,7 @@ class RaftNodeTest {
               .setLeaderCommit(1)
               .build();
       AppendEntriesResponse resp = follower.handleAppendEntries(appendReq);
+      follower.awaitApplyIdle();
       assertTrue(resp.getSuccess());
     } finally {
       follower.shutdown();
@@ -606,6 +611,7 @@ class RaftNodeTest {
               .setDone(false)
               .build();
       InstallSnapshotResponse resp = receiver.handleInstallSnapshot(badOffset);
+      receiver.awaitApplyIdle();
       assertNotNull(resp);
       assertEquals(0, receiver.snapshotIndex());
     } finally {
@@ -915,5 +921,6 @@ class RaftNodeTest {
             .setDone(true)
             .build();
     target.handleInstallSnapshot(req);
+    target.awaitApplyIdle();
   }
 }

@@ -71,7 +71,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * log. Apply still looks, because it must never corrupt the list; what it finds wrong then is a
  * technical error, reported in {@link CatalogResult}.
  *
- * <p>Not thread-safe by itself: everything but {@link #read} runs under the Raft lock.
+ * <p>Not thread-safe by itself: {@link #apply(long, byte[])} runs on the apply thread, {@link
+ * #prepare(Leadership, byte[])}, {@link #appended} and {@link #leadershipLost} under the Raft lock,
+ * and {@code RaftNode} holds this object's monitor around each of them, so they never overlap (see
+ * {@link LeaderPreparation}). Snapshot and restore run on the apply thread too. {@link #read} reads
+ * only what is published for it.
  */
 public final class StateMachineCatalog implements LeaderPreparation {
 

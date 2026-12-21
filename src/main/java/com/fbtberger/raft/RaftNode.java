@@ -139,7 +139,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
 
   // Volatile state on all servers (Figure 2).
   final AtomicLong commitIndex = new AtomicLong(0);
-  final AtomicLong lastApplied = new AtomicLong(0);
+  // Moved by the apply thread only, and only after the state machine holds the entry's effect.
+  final AppliedIndex lastApplied = new AppliedIndex(0);
 
   // v101 — replication diagnostics. Until now BOTH ways a peer can fall out of
   // replication were silent: a missing transport made replicateTo() return without a
@@ -207,6 +208,33 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   private static final long SNAPSHOT_SHUTDOWN_WAIT_SECONDS = 60;
 
   private volatile boolean snapshotInProgress = false;
+
+  /**
+   * The apply thread: the one thread that hands committed entries to the state machines, restores
+   * them from an installed snapshot and captures them for a snapshot of our own. Everything that
+   * touches state machine state for writing runs here, in log order, and none of it under {@link
+   * #lock}: a state machine that takes its time in {@code apply} (a database transaction, say) no
+   * longer holds up heartbeats, votes and AppendEntries answers. See {@link #signalApply()}.
+   */
+  private final ExecutorService applyExecutor;
+
+  /** Whether a drain of the apply thread is queued and not yet started; coalesces signals. */
+  private final java.util.concurrent.atomic.AtomicBoolean applyQueued =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /** Set by {@link #shutdown()}: the apply thread stops after the entry it is on. */
+  private volatile boolean stopping = false;
+
+  /** The thread behind {@link #applyExecutor}, once it has been started. */
+  private volatile Thread applyThread;
+
+  /** Entries the apply thread takes from the log under one hold of {@link #lock}. */
+  static final int APPLY_BATCH = 256;
+
+  /** The index whose apply last failed, so the failure is logged once and not on every retry. */
+  private long lastApplyFailureIndex = 0;
+
+  private static final long APPLY_SHUTDOWN_WAIT_SECONDS = 60;
 
   // §4.2.3 PreVote: timestamp of the last valid leader contact (heartbeat
   // or AppendEntries). A server only grants a PreVote if it hasn't heard
@@ -322,6 +350,14 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
               t.setDaemon(true);
               return t;
             });
+    this.applyExecutor =
+        Executors.newSingleThreadExecutor(
+            r -> {
+              Thread t = new Thread(r, "raft-apply-" + config.selfId());
+              t.setDaemon(true);
+              applyThread = t;
+              return t;
+            });
     // Still single-threaded at this point (inside the constructor), so
     // it's safe to seed our view of the cluster without holding `lock`.
     // If a previous run already took (or installed) a snapshot, restore
@@ -335,7 +371,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       refuseToStartFromAWitnessSnapshot(existingSnapshot);
       restoreStateMachineFromStoredSnapshot();
       clientSessions.restore(existingSnapshot.sessionData);
-      lastApplied.set(existingSnapshot.lastIncludedIndex);
+      lastApplied.advanceTo(existingSnapshot.lastIncludedIndex);
       commitIndex.set(Math.max(commitIndex.get(), existingSnapshot.lastIncludedIndex));
     }
     recomputeEffectiveConfiguration();
@@ -384,24 +420,28 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    */
   public void shutdown() {
     scheduler.shutdownNow();
+    // The apply thread first: it is the one that hands work to the snapshot thread. Not
+    // interrupted -- a state machine in the middle of a transaction finishes it -- but
+    // told to stop after the entry it is on.
+    stopping = true;
+    applyExecutor.shutdown();
+    awaitTermination(applyExecutor, APPLY_SHUTDOWN_WAIT_SECONDS, "an entry is still being applied");
     snapshotExecutor.shutdownNow();
-    awaitSnapshotExecutor();
+    awaitTermination(
+        snapshotExecutor, SNAPSHOT_SHUTDOWN_WAIT_SECONDS, "a snapshot is still running");
+    lastApplied.close(new FollowerReadException("this server is shutting down"));
     for (RaftTransport transport : peerTransports.values()) {
       transport.close();
     }
   }
 
-  private void awaitSnapshotExecutor() {
+  private void awaitTermination(ExecutorService executor, long seconds, String what) {
     boolean interrupted = false;
     try {
       while (true) {
         try {
-          if (!snapshotExecutor.awaitTermination(
-              SNAPSHOT_SHUTDOWN_WAIT_SECONDS, TimeUnit.SECONDS)) {
-            log(
-                "shutdown: a snapshot is still running after "
-                    + SNAPSHOT_SHUTDOWN_WAIT_SECONDS
-                    + " s; not waiting any longer");
+          if (!executor.awaitTermination(seconds, TimeUnit.SECONDS)) {
+            log("shutdown: " + what + " after " + seconds + " s; not waiting any longer");
           }
           return;
         } catch (InterruptedException e) {
@@ -926,89 +966,209 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // ------------------------------------------------------------------
 
   /**
-   * Feeds every newly committed entry to the state machine (or, for a configuration entry, just
-   * acts on the membership change itself -- which already took effect when it was appended, per §6;
-   * commitment only additionally triggers a leader stepping down if it just removed itself) and
-   * wakes up any waiting client (§5.3, §6, §8). Finishes by checking whether enough new entries
-   * have piled up since the last snapshot to take another one (§7).
+   * Tells the apply thread that there may be something to do: newly committed entries (§5.3), or a
+   * snapshot installed from the leader that the state machines have yet to be restored from (§7).
+   * Returns at once; the work happens on the apply thread, without {@link #lock}. Any thread may
+   * call it, with or without the lock. Signals that arrive while a drain is queued are folded into
+   * it.
+   */
+  void signalApply() {
+    if (stopping || !applyQueued.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      applyExecutor.execute(this::drainApplyQueue);
+    } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
+      applyQueued.set(false);
+    }
+  }
+
+  /**
+   * Kept for the callers that commit entries: the leader moving its commit index, the follower
+   * taking the leader's. Applying itself is no longer done in their stack, see {@link
+   * #signalApply()}.
    */
   void applyCommittedEntries() {
-    while (lastApplied.get() < commitIndex.get()) {
-      long index = lastApplied.incrementAndGet();
-      LogEntry entry = store.getLogEntry(index);
-      byte[] result;
-      RuntimeException refusal = null;
-      if (entry.hasConfiguration()) {
-        result = new byte[0];
-        ClusterConfiguration cfg = entry.getConfiguration();
-        boolean isJoint = cfg.getOldMembersCount() > 0;
-        boolean stillAMember =
-            cfg.getMembersList().stream()
-                .anyMatch(member -> member.getId().equals(config.selfId()));
+    signalApply();
+  }
+
+  /**
+   * The apply thread's loop: applies everything committed, batch by batch, then checks whether a
+   * snapshot is due (§7). Runs on the apply thread only.
+   *
+   * <p>A batch is taken from the log under {@link #lock} and applied without it. That is safe
+   * because nothing at or below the commit index is ever taken out of the log again except by a
+   * snapshot: our own, which only ever covers what this thread has applied, or one installed from
+   * the leader, which this thread notices under the same hold of the lock in which it takes the
+   * next batch ({@link #restoreInstalledSnapshotLocked}).
+   */
+  private void drainApplyQueue() {
+    applyQueued.set(false);
+    try {
+      while (!stopping) {
+        List<LogEntry> batch = new ArrayList<>();
+        long first;
+        lock.lock();
+        try {
+          restoreInstalledSnapshotLocked();
+          first = lastApplied.get() + 1;
+          long last = Math.min(commitIndex.get(), first + APPLY_BATCH - 1);
+          for (long index = first; index <= last; index++) {
+            batch.add(store.getLogEntry(index));
+          }
+        } finally {
+          lock.unlock();
+        }
+        if (batch.isEmpty()) {
+          break;
+        }
+        for (int i = 0; i < batch.size() && !stopping; i++) {
+          applyEntry(first + i, batch.get(i));
+        }
+      }
+      if (!stopping) {
+        maybeTakeSnapshot();
+      }
+    } catch (RuntimeException | Error e) {
+      // Nothing was applied past the entry that failed; lastApplied still stands before it,
+      // and the next signal tries it again. Logged once per entry -- the retries come with
+      // every heartbeat.
+      long failed = lastApplied.get() + 1;
+      if (failed != lastApplyFailureIndex) {
+        lastApplyFailureIndex = failed;
+        LOG.error(
+            "[{}] applying entry {} failed; applying stops here until it succeeds",
+            config.selfId(),
+            failed,
+            e);
+      }
+    }
+  }
+
+  /**
+   * Returns once the apply thread has applied every entry committed when this was called, and done
+   * what follows a drain (a snapshot that has come due). For tests that drive the RPC handlers by
+   * hand and then look at the state machine.
+   */
+  void awaitApplyIdle() {
+    try {
+      applyExecutor.submit(this::drainApplyQueue).get(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while waiting for the apply thread", e);
+    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+      throw new IllegalStateException("the apply thread did not get through", e);
+    }
+  }
+
+  /**
+   * Restores the state machines from the stored snapshot if it lies beyond what they hold: the
+   * follower has installed one from the leader (§7, {@link FollowerState#handleInstallSnapshot}).
+   * The RPC handler only stores it; the state machines belong to this thread. On the apply thread,
+   * under {@link #lock}, so the log cannot change while the state jumps.
+   */
+  private void restoreInstalledSnapshotLocked() {
+    RaftStorage.SnapshotMeta snapshot = store.getSnapshotMeta();
+    if (snapshot == null || snapshot.lastIncludedIndex <= lastApplied.get()) {
+      return;
+    }
+    restoreStateMachineFromStoredSnapshot();
+    // The table belongs to the same index as the state it sits beside. Keeping our own
+    // would pair the leader's state with our older idea of which commands produced it.
+    clientSessions.restore(snapshot.sessionData);
+    lastApplied.advanceTo(snapshot.lastIncludedIndex);
+    log("state machines restored from the snapshot through index " + snapshot.lastIncludedIndex);
+  }
+
+  /**
+   * Applies one committed entry: feeds a command to its state machine (§5.3, §8 for a tagged
+   * command), or acts on a configuration entry -- whose membership change already took effect when
+   * it was appended (§6); commitment only additionally lets the leader propose C_new or step down
+   * if it removed itself. Then moves {@link #lastApplied} and wakes the waiting client. On the
+   * apply thread; takes {@link #lock} only for the configuration steps.
+   */
+  private void applyEntry(long index, LogEntry entry) {
+    byte[] result;
+    RuntimeException refusal = null;
+    if (entry.hasConfiguration()) {
+      result = new byte[0];
+      ClusterConfiguration cfg = entry.getConfiguration();
+      boolean isJoint = cfg.getOldMembersCount() > 0;
+      boolean stillAMember =
+          cfg.getMembersList().stream().anyMatch(member -> member.getId().equals(config.selfId()));
+      lock.lock();
+      try {
         proposeFinalConfigurationLocked(index);
         if (state.asLeader() != null && !stillAMember && !isJoint) {
           log("stepping down: committed configuration no longer includes us");
           becomeFollowerLocked(store.getCurrentTerm());
         }
-      } else if (entry.getClientId().isEmpty()) {
+      } finally {
+        lock.unlock();
+      }
+    } else if (entry.getClientId().isEmpty()) {
+      try {
+        result = applyToItsStateMachine(index, entry);
+      } catch (StateMachineClosedException closed) {
+        // The catalog closed the name before this entry: every server refuses it
+        // here alike, and nothing changed.
+        result = null;
+        refusal = closed;
+        metrics.clientRejected();
+      }
+      if (index == state.noOpIndex()) {
+        // A leader that inherited C_old,new from its predecessor: with its no-op
+        // committed, the joint entry before it is committed too.
+        lock.lock();
         try {
-          result = applyToItsStateMachine(index, entry);
-        } catch (StateMachineClosedException closed) {
-          // The catalog closed the name before this entry: every server refuses it
-          // here alike, and nothing changed.
-          result = null;
-          refusal = closed;
-          metrics.clientRejected();
-        }
-        if (index == state.noOpIndex()) {
-          // A leader that inherited C_old,new from its predecessor: with its no-op
-          // committed, the joint entry before it is committed too.
           proposeFinalConfigurationLocked(index);
-        }
-      } else {
-        // §8: a tagged command reaches its state machine once. The entry itself
-        // stays in the log either way -- it was committed, and every server has to
-        // reach this same verdict from the same table at the same index. The
-        // verdict comes before the routing: whether a command is a repeat does not
-        // depend on which state machine it is for.
-        ClientSessions.Lookup seen =
-            clientSessions.begin(
-                entry.getClientId(), entry.getSequence(), entry.getAckedSequence());
-        switch (seen.kind()) {
-          case DUPLICATE -> {
-            result = seen.result();
-            metrics.clientDuplicate();
-          }
-          case STALE -> {
-            result = null;
-            refusal = new StaleClientRequestException(entry.getClientId(), entry.getSequence());
-            metrics.clientDuplicate();
-          }
-          default -> {
-            byte[] applied = null;
-            try {
-              applied = applyToItsStateMachine(index, entry);
-              clientSessions.record(entry.getClientId(), entry.getSequence(), applied);
-            } catch (StateMachineClosedException closed) {
-              // Not recorded in the session: the command was not applied.
-              refusal = closed;
-              metrics.clientRejected();
-            }
-            result = applied;
-          }
+        } finally {
+          lock.unlock();
         }
       }
-      metrics.entryApplied();
-      CompletableFuture<byte[]> pending = pendingClientRequests.remove(index);
-      if (pending != null) {
-        if (refusal != null) {
-          pending.completeExceptionally(refusal);
-        } else {
-          pending.complete(result);
+    } else {
+      // §8: a tagged command reaches its state machine once. The entry itself
+      // stays in the log either way -- it was committed, and every server has to
+      // reach this same verdict from the same table at the same index. The
+      // verdict comes before the routing: whether a command is a repeat does not
+      // depend on which state machine it is for.
+      ClientSessions.Lookup seen =
+          clientSessions.begin(entry.getClientId(), entry.getSequence(), entry.getAckedSequence());
+      switch (seen.kind()) {
+        case DUPLICATE -> {
+          result = seen.result();
+          metrics.clientDuplicate();
+        }
+        case STALE -> {
+          result = null;
+          refusal = new StaleClientRequestException(entry.getClientId(), entry.getSequence());
+          metrics.clientDuplicate();
+        }
+        default -> {
+          byte[] applied = null;
+          try {
+            applied = applyToItsStateMachine(index, entry);
+            clientSessions.record(entry.getClientId(), entry.getSequence(), applied);
+          } catch (StateMachineClosedException closed) {
+            // Not recorded in the session: the command was not applied.
+            refusal = closed;
+            metrics.clientRejected();
+          }
+          result = applied;
         }
       }
     }
-    maybeTakeSnapshotLocked();
+    // Only now: whoever reads lastApplied finds the entry's effect in the state machine.
+    lastApplied.advanceTo(index);
+    metrics.entryApplied();
+    CompletableFuture<byte[]> pending = pendingClientRequests.remove(index);
+    if (pending != null) {
+      if (refusal != null) {
+        pending.completeExceptionally(refusal);
+      } else {
+        pending.complete(result);
+      }
+    }
   }
 
   /**
@@ -1037,19 +1197,24 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   // ------------------------------------------------------------------
 
   /**
-   * Takes a new snapshot if enough newly applied entries have piled up since the last one. Caller
-   * must hold {@code lock}.
+   * Takes a new snapshot if enough newly applied entries have piled up since the last one. On the
+   * apply thread, without {@code lock}.
    */
-  private void maybeTakeSnapshotLocked() {
+  private void maybeTakeSnapshot() {
     if (witness) {
-      compactWitnessLogLocked(false);
+      lock.lock();
+      try {
+        compactWitnessLogLocked(false);
+      } finally {
+        lock.unlock();
+      }
       return;
     }
     if (snapshotInProgress) return;
     if (lastApplied.get() - store.getSnapshotIndex() < config.snapshotThreshold()) {
       return;
     }
-    // v116: never compact while still catching up. applyCommittedEntries() runs after every
+    // v116: never compact while still catching up. The apply thread gets here after every
     // batch, including the partial batches a lagging follower/learner receives during catch-up
     // (commitIndex is capped at the last entry actually stored). The threshold can therefore be
     // crossed at an intermediate index while the leader has committed far beyond it -- and
@@ -1066,32 +1231,40 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   /**
-   * Copy-on-write snapshot isolation (§5.1): the expensive work (serialization + disk I/O) runs
-   * entirely outside the Raft lock. Only {@link #captureCowSnapshot} runs under the lock — it must
-   * be fast (shallow copy, not serialization).
+   * Copy-on-write snapshot isolation (§5.1): the expensive work (serialization + disk I/O) runs on
+   * the snapshot thread. Only {@link #captureCowSnapshot} runs here, on the apply thread, where no
+   * entry is applied meanwhile -- it must be fast (shallow copy, not serialization). The Raft lock
+   * is held only to read the term and the configuration that go with the index.
    */
   private void takeSnapshotAsync() {
     long applied = lastApplied.get();
-    if (applied <= store.getSnapshotIndex()) {
-      return;
+    long includedTerm;
+    byte[] configurationData;
+    lock.lock();
+    try {
+      if (applied <= store.getSnapshotIndex()) {
+        return;
+      }
+      includedTerm = store.getTermAt(applied);
+      configurationData = configProto(currentConfiguration, currentLearners).toByteArray();
+    } finally {
+      lock.unlock();
     }
-    long includedTerm = store.getTermAt(applied);
     // Timed separately from the body below, and it is the more dangerous half: this
-    // runs under the Raft lock, so whatever the state machine does here delays every
-    // heartbeat and every vote. The SPI asks implementations to be cheap here, and
-    // permits them not to be -- a state machine backed by a database table may read it
-    // whole, because deferring a read of a mutating table is the worse mistake. Nothing said
-    // how long that took.
+    // runs on the apply thread, so whatever the state machine does here delays every
+    // entry after it (it no longer delays heartbeats and votes: the Raft lock is not
+    // held). The SPI asks implementations to be cheap here, and permits them not to be --
+    // a state machine backed by a database table may read it whole, because deferring a
+    // read of a mutating table is the worse mistake.
     long captureStartNanos = System.nanoTime();
     StateMachine.SnapshotWriter cowSnapshot = captureCowSnapshot();
     metrics
         .captureSnapshotTimer()
         .record(System.nanoTime() - captureStartNanos, TimeUnit.NANOSECONDS);
-    byte[] configurationData = configProto(currentConfiguration, currentLearners).toByteArray();
-    // Serialised here, under the lock, and not in the background task below: the
-    // table has to be the one that belongs to `applied`, and the applier goes on
-    // changing it the moment the lock is released. It is small -- one entry per
-    // client and only the results not yet acknowledged.
+    // Serialised here, on the apply thread, and not in the background task below: the
+    // table has to be the one that belongs to `applied`, and the next entry this thread
+    // applies changes it. It is small -- one entry per client and only the results not
+    // yet acknowledged.
     byte[] sessionData = clientSessions.toBytes();
 
     snapshotInProgress = true;
@@ -1135,28 +1308,38 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   /**
-   * COW snapshot capture (§5.1): called under the Raft lock to obtain a lightweight, immutable
-   * reference to the state machine's current state. The returned supplier serializes the snapshot
-   * lazily when invoked on a background thread — keeping serialization and disk I/O out of the
-   * critical path. Implementations like {@code KeyValueStateMachine} do a fast {@code new
-   * HashMap<>(data)} here instead of serializing.
+   * COW snapshot capture (§5.1): called on the apply thread, between two entries, to obtain a
+   * lightweight, immutable reference to the state machine's current state. The returned supplier
+   * serializes the snapshot lazily when invoked on a background thread — keeping serialization and
+   * disk I/O out of the critical path. Implementations like {@code KeyValueStateMachine} do a fast
+   * {@code new HashMap<>(data)} here instead of serializing.
    */
   private StateMachine.SnapshotWriter captureCowSnapshot() {
     return stateMachines.prepareSnapshotWriter();
   }
 
-  /** Synchronous snapshot for {@link #snapshotNow()} — blocks until complete. */
+  /**
+   * Synchronous snapshot for {@link #snapshotNow()} — blocks until complete. On the apply thread,
+   * which applies nothing meanwhile.
+   */
   private void takeSnapshotSync() {
     long applied = lastApplied.get();
-    if (applied <= store.getSnapshotIndex()) {
-      return;
+    long includedTerm;
+    byte[] configurationData;
+    lock.lock();
+    try {
+      if (applied <= store.getSnapshotIndex()) {
+        return;
+      }
+      includedTerm = store.getTermAt(applied);
+      configurationData = configProto(currentConfiguration, currentLearners).toByteArray();
+    } finally {
+      lock.unlock();
     }
-    long includedTerm = store.getTermAt(applied);
     // Timed like the async path, and this one is the worse of the two: it holds the
-    // Raft lock throughout. A measurement that only covered the background path would
+    // apply thread throughout. A measurement that only covered the background path would
     // report the cheaper case.
     long startNanos = System.nanoTime();
-    byte[] configurationData = configProto(currentConfiguration, currentLearners).toByteArray();
     try (RaftStorage.SnapshotSink sink = store.beginSnapshot(applied, includedTerm)) {
       stateMachines.writeSnapshot(sink.stream());
       sink.commit(configurationData, clientSessions.toBytes());
@@ -1176,18 +1359,41 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /**
    * Forces an immediate snapshot regardless of the configured threshold -- mainly useful for
    * demos/manual testing via the {@code SNAPSHOT} CLI command; normal operation triggers this on
-   * its own via {@link #maybeTakeSnapshotLocked}.
+   * its own via {@link #maybeTakeSnapshot}.
+   *
+   * <p>Runs on the apply thread, after every entry committed so far has been applied, and returns
+   * when the snapshot is stored.
    */
   public void snapshotNow() {
-    lock.lock();
-    try {
-      if (witness) {
+    if (witness) {
+      lock.lock();
+      try {
         compactWitnessLogLocked(true);
-        return;
+      } finally {
+        lock.unlock();
       }
+      return;
+    }
+    if (Thread.currentThread() == applyThread) {
       takeSnapshotSync();
-    } finally {
-      lock.unlock();
+      return;
+    }
+    try {
+      applyExecutor
+          .submit(
+              () -> {
+                drainApplyQueue();
+                takeSnapshotSync();
+              })
+          .get();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while waiting for the snapshot", e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      if (e.getCause() instanceof RuntimeException runtime) {
+        throw runtime;
+      }
+      throw new IllegalStateException("snapshot failed", e.getCause());
     }
   }
 
@@ -1389,11 +1595,16 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
         @Override
         public byte[] prepared(LeaderPreparation stateMachine, byte[] command) {
           // Under the lock: true for exactly the position this command is appended at.
-          byte[] prepared =
-              stateMachine.prepare(
-                  new LeaderPreparation.Leadership(
-                      store.getCurrentTerm(), lastApplied.get() >= state.noOpIndex()),
-                  command);
+          // And under the state machine's own monitor: the apply thread applies to it
+          // without the Raft lock, and holds that monitor while it does (see
+          // applyToItsStateMachine), so prepare never sees an apply half done.
+          LeaderPreparation.Leadership leadership =
+              new LeaderPreparation.Leadership(
+                  store.getCurrentTerm(), lastApplied.get() >= state.noOpIndex());
+          byte[] prepared;
+          synchronized (stateMachine) {
+            prepared = stateMachine.prepare(leadership, command);
+          }
           if (prepared == null) {
             throw new IllegalStateException(
                 stateMachine.getClass().getSimpleName() + ".prepare returned null");
@@ -1434,14 +1645,22 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     byte[] command =
         (entry.hasNamedCommand() ? entry.getNamedCommand().getCommand() : entry.getCommand())
             .toByteArray();
-    return leader.appendAndReplicateLocked(entry, () -> preparedBy.appended(command));
+    return leader.appendAndReplicateLocked(
+        entry,
+        () -> {
+          synchronized (preparedBy) {
+            preparedBy.appended(command);
+          }
+        });
   }
 
   /** Tells every state machine that prepared under the leadership just lost. Holds {@code lock}. */
   void tellLeadershipLostLocked() {
     for (LeaderPreparation stateMachine : preparedUnderThisLeadership) {
       try {
-        stateMachine.leadershipLost();
+        synchronized (stateMachine) {
+          stateMachine.leadershipLost();
+        }
       } catch (RuntimeException e) {
         LOG.warn("{}.leadershipLost failed", stateMachine.getClass().getSimpleName(), e);
       }
@@ -1488,25 +1707,32 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    *     every server and the caller refuses the entry
    */
   private byte[] applyToItsStateMachine(long index, LogEntry entry) {
+    StateMachine target;
+    byte[] command;
     if (entry.hasNamedCommand()) {
       NamedCommand namedCommand = entry.getNamedCommand();
-      return stateMachines
-          .require(namedCommand.getStateMachine())
-          .apply(index, namedCommand.getCommand().toByteArray());
+      target = stateMachines.require(namedCommand.getStateMachine());
+      command = namedCommand.getCommand().toByteArray();
+    } else {
+      target = stateMachines.application();
+      command = entry.getCommand().toByteArray();
+    }
+    if (target instanceof LeaderPreparation) {
+      // The leader prepares commands for this one under the Raft lock while this
+      // thread applies without it; the state machine's monitor keeps the two apart
+      // (see LeaderPreparation).
+      synchronized (target) {
+        return target.apply(index, command);
+      }
     }
     // With the index: a state machine with durable storage cannot tell a first
     // application from a replay without it (see StateMachine#apply).
-    return stateMachines.application().apply(index, entry.getCommand().toByteArray());
+    return target.apply(index, command);
   }
 
   /** How many client sessions this server currently remembers. */
   public int clientSessionCount() {
-    lock.lock();
-    try {
-      return clientSessions.size();
-    } finally {
-      lock.unlock();
-    }
+    return clientSessions.size();
   }
 
   // ------------------------------------------------------------------
@@ -1758,51 +1984,44 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
             });
   }
 
-  /** As {@link #awaitApplied}, but gives up at {@code deadlineNanos} instead of polling forever. */
-  private CompletableFuture<Void> awaitAppliedBy(long targetIndex, long deadlineNanos) {
-    CompletableFuture<Void> done = new CompletableFuture<>();
-    pollApplied(targetIndex, deadlineNanos, done);
-    return done;
-  }
-
   /**
-   * Whether the state machine holds the effect of every entry up to {@code targetIndex}.
-   *
-   * <p>Under the lock, and that is the whole point. {@code applyCommittedEntries} advances {@code
-   * lastApplied} first and calls the state machine second, so the counter alone is ahead of the
-   * state for the duration of one {@code apply}. A read that trusted the bare counter could be let
-   * through in that gap and answer from before the very entry it had waited for -- seen as a
-   * follower read returning the previous value once in a few hundred, over the slowest transport.
-   * Applying happens under the lock, so holding it here means no apply is half done.
+   * As {@link #awaitApplied}, but gives up at {@code deadlineNanos} with a {@link
+   * FollowerReadException}: this server is too far behind to answer, another one can.
    */
-  private boolean hasApplied(long targetIndex) {
-    lock.lock();
+  private CompletableFuture<Void> awaitAppliedBy(long targetIndex, long deadlineNanos) {
+    CompletableFuture<Void> reached = lastApplied.await(targetIndex);
+    if (reached.isDone()) {
+      return reached;
+    }
+    CompletableFuture<Void> done = new CompletableFuture<>();
+    reached.whenComplete(
+        (ignored, failure) -> {
+          if (failure != null) {
+            done.completeExceptionally(failure);
+          } else {
+            done.complete(null);
+          }
+        });
     try {
-      return lastApplied.get() >= targetIndex;
-    } finally {
-      lock.unlock();
+      ScheduledFuture<?> timeout =
+          scheduler.schedule(
+              () -> {
+                lastApplied.forget(targetIndex, reached);
+                done.completeExceptionally(
+                    new FollowerReadException(
+                        "this server has applied "
+                            + lastApplied.get()
+                            + " and the read needs "
+                            + targetIndex
+                            + "; it is too far behind"));
+              },
+              Math.max(0, deadlineNanos - System.nanoTime()),
+              TimeUnit.NANOSECONDS);
+      done.whenComplete((ignored, failure) -> timeout.cancel(false));
+    } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
+      done.completeExceptionally(new FollowerReadException("this server is shutting down"));
     }
-  }
-
-  private void pollApplied(long targetIndex, long deadlineNanos, CompletableFuture<Void> done) {
-    if (hasApplied(targetIndex)) {
-      done.complete(null);
-    } else if (System.nanoTime() >= deadlineNanos) {
-      done.completeExceptionally(
-          new FollowerReadException(
-              "this server has applied "
-                  + lastApplied.get()
-                  + " and the read needs "
-                  + targetIndex
-                  + "; it is too far behind"));
-    } else {
-      try {
-        scheduler.schedule(
-            () -> pollApplied(targetIndex, deadlineNanos, done), 2, TimeUnit.MILLISECONDS);
-      } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
-        done.completeExceptionally(new FollowerReadException("this server is shutting down"));
-      }
-    }
+    return done;
   }
 
   /** Every voting member, across both configurations while a change is in flight. */
@@ -1813,24 +2032,12 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return ids;
   }
 
+  /**
+   * A future that completes once this server's state machines hold the effect of every entry up to
+   * {@code targetIndex}. Completed by the apply thread the moment it gets there; nobody polls.
+   */
   CompletableFuture<Void> awaitApplied(long targetIndex) {
-    CompletableFuture<Void> f = new CompletableFuture<>();
-    scheduler.schedule(
-        () -> {
-          if (hasApplied(targetIndex)) {
-            f.complete(null);
-          } else {
-            awaitApplied(targetIndex)
-                .whenComplete(
-                    (v, t) -> {
-                      if (t != null) f.completeExceptionally(t);
-                      else f.complete(null);
-                    });
-          }
-        },
-        5,
-        TimeUnit.MILLISECONDS);
-    return f;
+    return lastApplied.await(targetIndex);
   }
 
   // ------------------------------------------------------------------

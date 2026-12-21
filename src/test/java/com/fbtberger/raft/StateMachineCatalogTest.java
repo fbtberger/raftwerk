@@ -205,6 +205,7 @@ class StateMachineCatalogTest {
     // nothing.
     batch.addEntries(named(4, ALICE, utf8("dinner")));
     AppendEntriesResponse response = node.handleAppendEntries(batch.build());
+    node.awaitApplyIdle();
 
     assertTrue(response.getSuccess());
     assertEquals(4, node.appliedIndex());
@@ -251,7 +252,10 @@ class StateMachineCatalogTest {
     assertEquals(aliceRegisteredAt, restarted.opened.get(0).registeredAt());
     assertFalse(restarted.machines.containsKey("calendar.carol"));
     node.start();
-    Await.until("single node becomes leader", 2_000, () -> node.role() == ServerRole.LEADER);
+    Await.until(
+        "single node becomes leader and has applied its first entry",
+        2_000,
+        () -> node.role() == ServerRole.LEADER && node.appliedIndex() >= node.state.noOpIndex());
     CompletableFuture<byte[]> toCarol = node.submitCommand("calendar.carol", utf8("x"));
     ExecutionException failure =
         assertThrows(ExecutionException.class, () -> toCarol.get(2, TimeUnit.SECONDS));
@@ -273,7 +277,10 @@ class StateMachineCatalogTest {
         new RaftNode(
             config("n1", false), store, registry(restarted), addr -> null, RaftMetrics.noop());
     node.start();
-    Await.until("single node becomes leader", 2_000, () -> node.role() == ServerRole.LEADER);
+    Await.until(
+        "single node becomes leader and has applied its first entry",
+        2_000,
+        () -> node.role() == ServerRole.LEADER && node.appliedIndex() >= node.state.noOpIndex());
     Await.until(
         "the log is replayed",
         2_000,
@@ -339,7 +346,10 @@ class StateMachineCatalogTest {
         new RaftNode(
             config("n1", false), store, registry(calendars), addr -> null, RaftMetrics.noop());
     node.start();
-    Await.until("single node becomes leader", 2_000, () -> node.role() == ServerRole.LEADER);
+    Await.until(
+        "single node becomes leader and has applied its first entry",
+        2_000,
+        () -> node.role() == ServerRole.LEADER && node.appliedIndex() >= node.state.noOpIndex());
   }
 
   private static StateMachineRegistry registry(Calendars calendars) {
