@@ -1,0 +1,71 @@
+@startuml
+!include style.iuml
+hide empty members
+
+class RaftNode <<context>> {
+  ~state : RoleState
+  ~lock : ReentrantLock
+  ~store, commitIndex, lastApplied
+  ~currentConfiguration, oldConfiguration
+  ~peerTransports, clientSessions
+  --
+  public API and RaftRpcHandler
+  (delegates to the components)
+  transitions, election timer
+}
+
+class Membership {
+  addServer / removeServer / setConfiguration
+  addLearner / promoteLearner / removeLearner
+  applyConfigurationLocked(index, config)
+  recomputeEffectiveConfiguration()
+  majority() / isVotingMember(id)
+}
+
+class CommandIntake {
+  -justPrepared
+  submitCommand(...)
+  appendPreparedLocked(...)
+  overloadedWithWritesLocked()
+  witnessRefusalLocked()
+}
+
+class ReadPath {
+  readIndex() / leaseRead()
+  query(...) / queryWithLease(...)
+  readIndexAnyRole() / queryAnyRole(...)
+  handleReadIndex(req)
+  awaitApplied(index)
+}
+
+class Applier {
+  -applyExecutor : raft-apply-<id>
+  signalApply()
+  drainApplyQueue()
+  applyEntry(entry)
+  restoreInstalledSnapshotLocked()
+}
+
+class SnapshotKeeper {
+  -snapshotExecutor
+  maybeTakeSnapshot()
+  captureCowSnapshot()
+  snapshotNow()
+  restoreStateMachineFromStoredSnapshot()
+}
+
+abstract class RoleState <<sealed>> {
+  see node-roles
+}
+
+RaftNode *--> "1" Membership
+RaftNode *--> "1" CommandIntake
+RaftNode *--> "1" ReadPath
+RaftNode *--> "1" Applier
+RaftNode *--> "1" SnapshotKeeper
+RaftNode o--> "1" RoleState : state
+note bottom of Applier
+  every component reaches the shared
+  state through its field node
+end note
+@enduml
