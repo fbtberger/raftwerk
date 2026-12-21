@@ -1118,19 +1118,9 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return commandIntake.submitCommand(stateMachine, command, clientId, sequence, ackedSequence);
   }
 
-  /** See {@link CommandIntake#appendPreparedLocked}. */
-  CompletableFuture<byte[]> appendPreparedLocked(LeaderState leader, LogEntry.Builder entry) {
-    return commandIntake.appendPreparedLocked(leader, entry);
-  }
-
   /** See {@link CommandIntake#tellLeadershipLostLocked}. */
   void tellLeadershipLostLocked() {
     commandIntake.tellLeadershipLostLocked();
-  }
-
-  /** See {@link CommandIntake#entryForLocked}. */
-  LogEntry.Builder entryForLocked(String stateMachine, byte[] command) {
-    return commandIntake.entryForLocked(stateMachine, command);
   }
 
   /** See {@link Applier#applyToItsStateMachine}. */

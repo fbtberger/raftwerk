@@ -290,6 +290,121 @@ class LeaderPreparationTest {
     assertTrue(events.isEmpty());
   }
 
+  // ---- one way in for both submissions ------------------------------------------
+
+  @Test
+  void aCommandWithASessionIsPreparedAndReportedLikeOneWithout() throws Exception {
+    List<String> events = new CopyOnWriteArrayList<>();
+    InMemoryStorage store = new InMemoryStorage();
+    startLeader(store, new TracingStateMachine(events, store, false));
+
+    node.submitCommand(utf8("x"), "client-1", 1, 0).get(2, TimeUnit.SECONDS);
+
+    long index = store.getLastLogIndex();
+    assertEquals(List.of("prepare x", "appended x! at " + index, "apply x!"), events);
+    assertEquals("client-1", store.getLogEntry(index).getClientId());
+    assertEquals(1, store.getLogEntry(index).getSequence());
+  }
+
+  @Test
+  void whoPreparedACommandTravelsWithItsEntryAndNotToTheNext() throws Exception {
+    List<String> preparing = new CopyOnWriteArrayList<>();
+    List<String> plain = new CopyOnWriteArrayList<>();
+    InMemoryStorage store = new InMemoryStorage();
+    TracingStateMachine refusing = new TracingStateMachine(preparing, store, true);
+    RecordingStateMachine application = new RecordingStateMachine(UnaryOperator.identity());
+    node =
+        new RaftNode(
+            config("n1"),
+            store,
+            StateMachineRegistry.of(
+                new PlainStateMachine(plain),
+                List.of(
+                    new StateMachineRegistration("refusing", refusing),
+                    new StateMachineRegistration("recording", application))),
+            addr -> null,
+            RaftMetrics.noop());
+    node.start();
+    Await.until("single node becomes leader", 2_000, () -> node.role() == ServerRole.LEADER);
+
+    CompletableFuture<byte[]> refused = node.submitCommand("refusing", utf8("x"));
+    node.submitCommand(utf8("y"), "client-1", 1, 0).get(2, TimeUnit.SECONDS);
+    node.submitCommand("recording", utf8("z")).get(2, TimeUnit.SECONDS);
+
+    assertThrows(ExecutionException.class, () -> refused.get(2, TimeUnit.SECONDS));
+    assertEquals(List.of("prepare x"), preparing, "a refused command is not reported appended");
+    assertEquals(List.of("apply y"), plain);
+    assertEquals(List.of("z"), application.prepared);
+  }
+
+  @Test
+  void bothSubmissionsAreRefusedTheSameWayOffTheLeader() throws Exception {
+    node =
+        new RaftNode(
+            config("n1", "n2", "n3"),
+            new InMemoryStorage(),
+            new RecordingStateMachine(UnaryOperator.identity()),
+            addr -> null,
+            RaftMetrics.noop());
+
+    ExecutionException without =
+        assertThrows(
+            ExecutionException.class, () -> node.submitCommand(utf8("x")).get(2, TimeUnit.SECONDS));
+    ExecutionException with =
+        assertThrows(
+            ExecutionException.class,
+            () -> node.submitCommand(utf8("x"), "client-1", 1, 0).get(2, TimeUnit.SECONDS));
+
+    assertInstanceOf(RaftNode.NotLeaderException.class, without.getCause());
+    assertInstanceOf(RaftNode.NotLeaderException.class, with.getCause());
+  }
+
+  @Test
+  void aSessionThatCannotBeRightIsRefusedBeforeAdmission() throws Exception {
+    node =
+        new RaftNode(
+            config("n1", "n2", "n3"),
+            new InMemoryStorage(),
+            new RecordingStateMachine(UnaryOperator.identity()),
+            addr -> null,
+            RaftMetrics.noop());
+
+    for (CompletableFuture<byte[]> future :
+        List.of(
+            node.submitCommand(utf8("x"), "", 1, 0),
+            node.submitCommand(utf8("x"), "client-1", 0, 0),
+            node.submitCommand(utf8("x"), "client-1", 2, 2))) {
+      ExecutionException e =
+          assertThrows(ExecutionException.class, () -> future.get(2, TimeUnit.SECONDS));
+      assertInstanceOf(IllegalArgumentException.class, e.getCause());
+    }
+  }
+
+  /** Applies without preparing, writing down what it applied. */
+  private static final class PlainStateMachine implements StateMachine {
+    private final List<String> events;
+
+    PlainStateMachine(List<String> events) {
+      this.events = events;
+    }
+
+    @Override
+    public byte[] apply(byte[] command) {
+      if (command.length > 0) {
+        events.add("apply " + text(command));
+      }
+      return command;
+    }
+
+    @Override
+    public byte[] takeSnapshot() {
+      return new byte[0];
+    }
+
+    @Override
+    public void restoreSnapshot(byte[] snapshot) {}
+  }
+
   /** Writes down what it is told, in order. Its prepare appends "!" or fails. */
   private static final class TracingStateMachine implements StateMachine, LeaderPreparation {
     private final List<String> events;
