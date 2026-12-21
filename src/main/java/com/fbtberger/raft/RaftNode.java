@@ -40,6 +40,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.random.RandomGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,10 +68,6 @@ import org.slf4j.LoggerFactory;
 public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(RaftNode.class);
-
-  static final int HEARTBEAT_INTERVAL_MS = 50;
-  static final int ELECTION_TIMEOUT_MIN_MS = 150;
-  static final int ELECTION_TIMEOUT_MAX_MS = 300;
 
   /** How much longer than a data node a witness waits before it stands for election. */
   static final int WITNESS_ELECTION_FACTOR = 3;
@@ -248,16 +245,29 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /** Far enough in the past for any window, and far enough from the edge not to overflow. */
   private static final long NEVER = Long.MIN_VALUE / 2;
 
-  /** Milliseconds on the monotonic clock. Good for differences only; it is not a time of day. */
-  static long nowMs() {
-    return System.nanoTime() / 1_000_000;
+  /**
+   * Milliseconds on {@link #clock}: what every protocol interval of this node is measured on. Good
+   * for differences only; it is not a time of day.
+   */
+  long nowMs() {
+    return clock.millis();
+  }
+
+  /** The heartbeat interval and election timeout range this node runs on. */
+  ElectionTiming timing() {
+    return config.electionTiming();
   }
 
   // Joint consensus (§6): the old configuration during a C_old,new
   // transition, or null when not in joint mode.
   volatile Map<String, String> oldConfiguration;
 
-  private final Random random = new Random();
+  /** Draws the randomized election timeouts (§5.2). Injectable, so a test can fix them. */
+  private final RandomGenerator random;
+
+  /** The monotonic clock behind {@link #nowMs()}. Injectable, so a test can move it by hand. */
+  final MonotonicClock clock;
+
   private ScheduledFuture<?> electionTimer;
 
   // v119 -- staleness guard for the election timer.
@@ -308,6 +318,31 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       StateMachineRegistry stateMachines,
       RaftTransportFactory transportFactory,
       RaftMetrics metrics) {
+    this(
+        config,
+        store,
+        stateMachines,
+        transportFactory,
+        metrics,
+        MonotonicClock.system(),
+        new Random());
+  }
+
+  /**
+   * A node on the given clock and random source: the two things besides the configuration that
+   * decide when it campaigns and how long it trusts a leader. Production wiring passes {@link
+   * MonotonicClock#system()} and a fresh {@link Random}; a test passes ones it controls.
+   */
+  public RaftNode(
+      RaftConfig config,
+      RaftStorage store,
+      StateMachineRegistry stateMachines,
+      RaftTransportFactory transportFactory,
+      RaftMetrics metrics,
+      MonotonicClock clock,
+      RandomGenerator random) {
+    this.clock = java.util.Objects.requireNonNull(clock, "clock");
+    this.random = java.util.Objects.requireNonNull(random, "random");
     this.config = config;
     this.store = store;
     this.witness = config.isWitness();
@@ -483,9 +518,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     // Invalidate any previously scheduled task, including one that cancel(false)
     // could not stop because it was already running (blocked on `lock`).
     long epoch = electionEpoch.incrementAndGet();
-    int timeoutMs =
-        ELECTION_TIMEOUT_MIN_MS
-            + random.nextInt(ELECTION_TIMEOUT_MAX_MS - ELECTION_TIMEOUT_MIN_MS + 1);
+    int timeoutMs = drawElectionTimeoutMs();
     // Issue #2, requester side: the first timer after start() is the one that decides whether
     // a restarting node campaigns before the incumbent's transport has reconnected to it. The
     // measured gap between "starting as FOLLOWER" and the first PreVote was 498-802 ms, i.e.
@@ -511,6 +544,16 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     lastArmedElectionTimeoutMs = timeoutMs;
     electionTimer =
         scheduler.schedule(() -> startElectionIfCurrent(epoch), timeoutMs, TimeUnit.MILLISECONDS);
+  }
+
+  /**
+   * One randomized election timeout (§5.2), uniformly from the configured range, both ends
+   * included.
+   */
+  int drawElectionTimeoutMs() {
+    ElectionTiming timing = timing();
+    return timing.electionTimeoutMinMs()
+        + random.nextInt(timing.electionTimeoutMaxMs() - timing.electionTimeoutMinMs() + 1);
   }
 
   /**
@@ -1804,8 +1847,9 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * <em>here</em>, because it is the thing people expect and do not get: this is not a switch that
    * serves stale data. {@link #leaseRead()} falls back to {@link #readIndex()} whenever the lease
    * is not currently held, and the lease is held only while a quorum has acknowledged a heartbeat
-   * inside {@code ELECTION_TIMEOUT_MIN_MS}. A leader cut off from its majority loses the lease
-   * within that window and this method then blocks exactly as {@link #query} would.
+   * inside the shortest election timeout ({@code election.timeout.min.ms}). A leader cut off from
+   * its majority loses the lease within that window and this method then blocks exactly as {@link
+   * #query} would.
    *
    * <p>So the exposure is not partition, it is <em>time</em>: the window between the last quorum
    * acknowledgement and the moment the lease is reconsidered. A leader whose clock jumps, or whose
@@ -1840,7 +1884,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * expired.
    *
    * <p>Assumes bounded clock skew across the cluster. If clocks can diverge by more than {@code
-   * ELECTION_TIMEOUT_MIN_MS}, use {@link #readIndex()} instead for safety.
+   * election.timeout.min.ms}, use {@link #readIndex()} instead for safety.
    */
   public CompletableFuture<Void> leaseRead() {
     lock.lock();

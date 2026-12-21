@@ -148,7 +148,8 @@ public class RaftNodeConfiguration {
       org.springframework.beans.factory.ObjectProvider<StateMachineRegistration> registrations,
       org.springframework.beans.factory.ObjectProvider<StateMachineProvider> providers,
       RaftTransportFactory transportFactory,
-      RaftMetrics metrics) {
+      RaftMetrics metrics,
+      org.springframework.beans.factory.ObjectProvider<MonotonicClock> clock) {
     // The one StateMachine bean is the application's. Every StateMachineRegistration
     // bean adds a named state machine beside it, with a domain of its own.
     // StateMachineProvider beans add the catalog, which attaches state machines of
@@ -161,7 +162,15 @@ public class RaftNodeConfiguration {
             : StateMachineRegistry.of(
                 stateMachine, registrations.orderedStream().toList(), providerList);
     stateMachines.catalog().ifPresent(metrics::registerCatalogGauges);
-    return new RaftNode(config, storage, stateMachines, transportFactory, metrics);
+    // A MonotonicClock bean replaces the system clock (tests); there is none in production.
+    return new RaftNode(
+        config,
+        storage,
+        stateMachines,
+        transportFactory,
+        metrics,
+        clock.getIfAvailable(MonotonicClock::system),
+        new java.util.Random());
   }
 
   @Bean

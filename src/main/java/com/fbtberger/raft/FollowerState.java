@@ -92,7 +92,7 @@ final class FollowerState extends NonLeaderState {
       if (prevTerm < 0 || prevTerm != request.getPrevLogTerm()) {
         // A rejection IS healthy contact: we answered, and the leader will back off
         // and retry from further back (§5.3).
-        node.lastLeaderContactMs = RaftNode.nowMs();
+        node.lastLeaderContactMs = node.nowMs();
         // v118: tell the leader how far our log actually reaches. A wiped peer reports 0,
         // so the leader can drop nextIndex to 1 (<= snapshotIndex) and switch to
         // InstallSnapshot in a single round instead of pinning at a stale matchIndex.
@@ -173,7 +173,7 @@ final class FollowerState extends NonLeaderState {
       node.applyCommittedEntries();
     }
 
-    node.lastLeaderContactMs = RaftNode.nowMs();
+    node.lastLeaderContactMs = node.nowMs();
     return AppendEntriesResponse.newBuilder().setTerm(currentTerm).setSuccess(true).build();
   }
 
@@ -187,7 +187,7 @@ final class FollowerState extends NonLeaderState {
   InstallSnapshotResponse handleInstallSnapshot(InstallSnapshotRequest request) {
     long currentTerm = node.store.getCurrentTerm();
     node.currentLeaderId = request.getLeaderId();
-    node.lastLeaderContactMs = RaftNode.nowMs();
+    node.lastLeaderContactMs = node.nowMs();
     node.resetElectionTimer();
 
     if (request.getLastIncludedIndex() <= node.store.getSnapshotIndex()) {
