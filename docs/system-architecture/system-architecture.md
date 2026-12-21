@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.3 · 21 December 2026"
+date: "Version 1.4 · 21 December 2026"
 ---
 
 <div class="docinfo">
@@ -11,7 +11,7 @@ date: "Version 1.3 · 21 December 2026"
 |---|---|
 | **Product** | Raftwerk (repository `fbtberger/raftwerk`, artifact `com.fbtberger:fbtberger-raft` 1.0.0) |
 | **Licence** | Apache License 2.0 |
-| **Code base described** | `master` of 21 December 2026 (apply thread D16, election timing D17) |
+| **Code base described** | `master` of 21 December 2026 (apply thread D16, election timing D17, node components D18) |
 | **Audience** | Developers who build on Raftwerk, architects who evaluate it, operators who run it |
 | **Structure** | arc42, sections 1 to 12, plus appendices |
 | **Diagrams** | UML (PlantUML sources in `docs/system-architecture/*.puml` and `docs/*.puml`) |
@@ -190,7 +190,7 @@ A node is one JVM process with one Spring application context. Its building bloc
 | `RaftServer` | `main()`: loads the configuration, builds the Spring context from `RaftNodeConfiguration`, starts the node after the transport server listens; optional interactive CLI (`raft.cli.enabled`) |
 | `RaftConfig` | Immutable node configuration from the `.properties` file (§8.5) |
 | `RaftNodeConfiguration` | All `@Bean` definitions and their life cycle: storage is opened before the node and closed after it; the transport server is listening before the election timer starts |
-| `RaftNode` | The consensus algorithm: terms, log, commit, apply, snapshots, membership, reads. Implements `RaftRpcHandler`. Role-dependent behaviour is delegated to `FollowerState`, `CandidateState` and `LeaderState` (State pattern, §5.3) |
+| `RaftNode` | The consensus algorithm: terms, log, commit, apply, snapshots, membership, reads. Implements `RaftRpcHandler`. Role-dependent behaviour is delegated to `FollowerState`, `CandidateState` and `LeaderState` (State pattern), the concerns to `Membership`, `CommandIntake`, `ReadPath`, `Applier` and `SnapshotKeeper` (§5.3) |
 | `ClientSessions` | Replicated table of client sessions (exactly-once) |
 | `StateMachineRegistry` | The application state machine plus named state machines; routes each entry to exactly one of them; writes and reads the snapshot container section by section |
 | `StateMachineCatalog` (`raft.catalog`) | Replicated list of state machines registered at run time; present when at least one `StateMachineProvider` bean exists |
@@ -228,6 +228,26 @@ term, it cannot leak into the next leadership, and every asynchronous callback a
 still the node's role for the term it was sent in (`LeaderState.leads(term)`)? The role classes are
 package-private and use the context's package-private fields; the public API of `RaftNode` did not
 change. `RaftNode` itself shrank from about 4,200 to about 2,800 lines (including documentation).
+
+**Components (since version 1.4).** What does not depend on the role but on the concern is split
+out as well (decision D18). `RaftNode` keeps the shared state, the lock, the transitions and the
+election timer, and its public methods delegate to one component per concern:
+
+![RaftNode and its components](node-components.svg){width=100%}
+
+| Component | Concern |
+|---|---|
+| `Membership` | Single-server changes, joint consensus, learners; applies configuration entries and recomputes the effective configuration; majority and voting membership. The configuration itself stays in the node's fields, because the role states read it on every RPC |
+| `CommandIntake` | The way in for client commands: admission (witness, leadership, transfer, overload), routing to the named state machine, the leader-side `prepare` of `LeaderPreparation` state machines, the append |
+| `ReadPath` | ReadIndex, lease reads, follower reads and the wait for the applied index that ends each of them |
+| `Applier` | The apply thread (D16): drains committed entries, applies them in log order, restores a snapshot installed from the leader |
+| `SnapshotKeeper` | Decides when a snapshot is due, captures it on the apply thread, writes it on the snapshot thread, compacts a witness's log, restores at start |
+
+The components work like the role objects: package-private, one instance per node, they reach
+the shared state through their `node` field, and a method named `...Locked` expects the node's
+lock to be held. Unlike the role objects they live as long as the node. The public API did not
+change. `RaftNode` went from about 3,100 to about 1,900 lines; the five components together have
+about 1,650.
 
 **Apply thread (since version 1.2).** Committed entries are not applied in the stack of whoever
 moved the commit index -- the follower's AppendEntries handler, the leader's commit -- but on one
@@ -740,6 +760,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | D15 | Role-dependent behaviour of `RaftNode` by the **State pattern** (`FollowerState`, `CandidateState`, `LeaderState`), one shared lock kept in the context | Removes the `role == LEADER` checks spread over the class; leader-only state cannot outlive its term; smaller, reviewable classes | Role classes are package-private and reach into the context's fields; a transition is only legal through `RaftNode` |
 | D16 | Committed entries are applied on **one apply thread per node, without the Raft lock**; the applied index moves after the state machine holds the entry and wakes waiting reads | A slow `apply` (database transaction) must not delay heartbeats and votes and cause elections; reads waiting for an index are told instead of polling | Snapshot capture and restore move to the apply thread too; tests that drive RPC handlers by hand wait for the apply thread; preparing state machines are kept apart from their `apply` by their monitor |
 | D17 | Heartbeat interval and election timeout range are **configuration** (`ElectionTiming`), the clock and random source of the election are **injected** (`MonotonicClock`, `RandomGenerator`) | The paper's 50/150/300 ms fit a LAN, not WireGuard links between data centres or Raspberry Pis; tests decide lease expiry and timeout draws without sleeping | Every server of a group must use the same values; a wrong pair is refused at start (min < 2 x heartbeat, max < min) |
+| D18 | The concerns of `RaftNode` that do not depend on the role live in **components** (`Membership`, `CommandIntake`, `ReadPath`, `Applier`, `SnapshotKeeper`); the node keeps state, lock, transitions and the public API | One class per concern can be read and reviewed on its own; the public API stays stable for applications | Components reach into the node's package-private fields like the role objects; the node's public methods are thin delegates |
 
 <div class="pagebreak"></div>
 
@@ -764,7 +785,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 
 | Risk / debt | Assessment | Mitigation |
 |---|---|---|
-| `RaftNode` and `LeaderState` are still large classes (about 2,800 and 1,200 lines) | Split by role since D15; the remaining parts share one lock and the log | Section-by-section tests (`RoleStateTest` for the transitions); comments name the paper section |
+| `LeaderState` is still a large class (about 1,200 lines); `RaftNode` (about 1,900) and its components share one lock and the node's fields | Split by role since D15 and by concern since D18; the parts still share one lock and the log | Section-by-section tests (`RoleStateTest` for the transitions); comments name the paper section |
 | A slow `apply` or catalog `open` | Since D16 it no longer holds the node lock and cannot cause elections, but it delays every later entry, the client answers and the reads waiting for them; for a `LeaderPreparation` state machine it also delays `prepare`, which holds the lock | Keep `apply` short; prepare expensive resources ahead (spare databases); `raft.node.commit.index` minus `raft.node.last.applied` shows the backlog |
 | Lease reads depend on clocks | Large drift could break linearizability of `LEASE` | `READ_INDEX` is the default; NTP required |
 | Revoked tokens valid until expiry | Accepted for availability | Short token lifetimes |
