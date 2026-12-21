@@ -103,12 +103,12 @@ abstract sealed class NonLeaderState extends RoleState permits FollowerState, Ca
    */
   @Override
   boolean hasLeaderContact() {
-    return RaftNode.nowMs() - node.lastLeaderContactMs < RaftNode.ELECTION_TIMEOUT_MIN_MS;
+    return node.nowMs() - node.lastLeaderContactMs < node.timing().electionTimeoutMinMs();
   }
 
   @Override
   String sinceLeaderContact() {
-    return (RaftNode.nowMs() - node.lastLeaderContactMs) + "ms";
+    return (node.nowMs() - node.lastLeaderContactMs) + "ms";
   }
 
   /**

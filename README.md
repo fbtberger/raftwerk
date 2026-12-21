@@ -288,6 +288,11 @@ witness.log.retain=10000        # committed entries a witness keeps when it comp
 overload.max.pending.writes=5000  # uncommitted commands the leader accepts (0 = no limit)
 overload.max.pending.reads=5000   # waiting linearizable reads it accepts (0 = no limit)
 
+# Election timing (ms); larger values for long round trips (WAN, VPN). Same on every server.
+heartbeat.interval.ms=50        # leader heartbeat
+election.timeout.min.ms=150     # >= 2 x heartbeat; also lease length and leader stickiness
+election.timeout.max.ms=300     # >= min; the timeout is drawn uniformly from [min, max]
+
 # Per-RPC timeouts (ms)
 rpc.timeout.request.vote.ms=1000
 rpc.timeout.append.entries.ms=2000

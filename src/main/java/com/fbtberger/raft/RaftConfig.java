@@ -60,6 +60,9 @@ public final class RaftConfig {
   // from a silent mistake. Set by load() and withOverloadLimits().
   private int maxPendingWrites = DEFAULT_MAX_PENDING;
   private int maxPendingReads = DEFAULT_MAX_PENDING;
+  // Not a constructor argument either, for the same reason. Set by load() and
+  // withElectionTiming(), carried along by every copy.
+  private ElectionTiming electionTiming = ElectionTiming.defaults();
 
   private RaftConfig(
       String selfId,
@@ -184,13 +187,15 @@ public final class RaftConfig {
             clientAuthConfig,
             witness,
             witnessLogRetain);
-    return loaded.withOverloadLimits(
-        Integer.parseInt(
-            props.getProperty(
-                "overload.max.pending.writes", Integer.toString(DEFAULT_MAX_PENDING))),
-        Integer.parseInt(
-            props.getProperty(
-                "overload.max.pending.reads", Integer.toString(DEFAULT_MAX_PENDING))));
+    return loaded
+        .withOverloadLimits(
+            Integer.parseInt(
+                props.getProperty(
+                    "overload.max.pending.writes", Integer.toString(DEFAULT_MAX_PENDING))),
+            Integer.parseInt(
+                props.getProperty(
+                    "overload.max.pending.reads", Integer.toString(DEFAULT_MAX_PENDING))))
+        .withElectionTiming(ElectionTiming.fromProperties(props));
   }
 
   /**
@@ -272,7 +277,8 @@ public final class RaftConfig {
             auth,
             witness,
             witnessLogRetain)
-        .withOverloadLimits(maxPendingWrites, maxPendingReads);
+        .withOverloadLimits(maxPendingWrites, maxPendingReads)
+        .withElectionTiming(electionTiming);
   }
 
   /**
@@ -305,7 +311,28 @@ public final class RaftConfig {
             witnessLogRetain);
     copy.maxPendingWrites = maxPendingWrites;
     copy.maxPendingReads = maxPendingReads;
+    copy.electionTiming = electionTiming;
     return copy;
+  }
+
+  /**
+   * This configuration with other heartbeat and election timeout values (see {@link
+   * ElectionTiming}); everything else unchanged.
+   */
+  public RaftConfig withElectionTiming(ElectionTiming timing) {
+    java.util.Objects.requireNonNull(timing, "timing");
+    RaftConfig copy = withOverloadLimits(maxPendingWrites, maxPendingReads);
+    copy.electionTiming = timing;
+    return copy;
+  }
+
+  /**
+   * Heartbeat interval and election timeout range: {@code heartbeat.interval.ms}, {@code
+   * election.timeout.min.ms}, {@code election.timeout.max.ms}; the paper's 50, 150 and 300 ms by
+   * default.
+   */
+  public ElectionTiming electionTiming() {
+    return electionTiming;
   }
 
   /**
@@ -327,7 +354,8 @@ public final class RaftConfig {
             clientAuthConfig,
             true,
             logRetain)
-        .withOverloadLimits(maxPendingWrites, maxPendingReads);
+        .withOverloadLimits(maxPendingWrites, maxPendingReads)
+        .withElectionTiming(electionTiming);
   }
 
   private static String require(Properties props, String key) {

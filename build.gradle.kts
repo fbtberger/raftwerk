@@ -73,7 +73,8 @@ if (gradle.parent == null) {
             "com.fbtberger.raft.HealthCheck*",
             "com.fbtberger.raft.KeyValueStateMachine*",
             "com.fbtberger.raft.InMemoryStorage*",
-            "com.fbtberger.raft.StorageMigration*"
+            "com.fbtberger.raft.StorageMigration*",
+            "com.fbtberger.raft.ElectionTiming*"
         ))
         targetTests.set(listOf(
             "com.fbtberger.raft.QuorumTest",
@@ -83,7 +84,8 @@ if (gradle.parent == null) {
             "com.fbtberger.raft.KeyValueStateMachineTest",
             "com.fbtberger.raft.KeyValueStateMachineCowTest",
             "com.fbtberger.raft.InMemoryStorageContractTest",
-            "com.fbtberger.raft.StorageMigrationTest"
+            "com.fbtberger.raft.StorageMigrationTest",
+            "com.fbtberger.raft.ElectionTimingTest"
         ))
         outputFormats.set(listOf("XML", "HTML"))
         timestampedReports.set(false)

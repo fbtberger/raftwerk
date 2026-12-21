@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.2 · 21 December 2026"
+date: "Version 1.3 · 21 December 2026"
 ---
 
 <div class="docinfo">
@@ -11,7 +11,7 @@ date: "Version 1.2 · 21 December 2026"
 |---|---|
 | **Product** | Raftwerk (repository `fbtberger/raftwerk`, artifact `com.fbtberger:fbtberger-raft` 1.0.0) |
 | **Licence** | Apache License 2.0 |
-| **Code base described** | `master` of 21 December 2026 (apply thread, decision D16) |
+| **Code base described** | `master` of 21 December 2026 (apply thread D16, election timing D17) |
 | **Audience** | Developers who build on Raftwerk, architects who evaluate it, operators who run it |
 | **Structure** | arc42, sections 1 to 12, plus appendices |
 | **Diagrams** | UML (PlantUML sources in `docs/system-architecture/*.puml` and `docs/*.puml`) |
@@ -272,7 +272,10 @@ Its public surface:
 | State | `role()`, `knownLeaderId()`, `isReadyToServe()`, `isLearner()`, `isWitness()`, `appliedIndex()`, `snapshotIndex()`, `catalogEntry(name)` |
 | Snapshots | `snapshotNow()`; automatic after `snapshot.threshold` applied entries |
 
-Timing constants: heartbeat every 50 ms, election timeout randomised between 150 and 300 ms, the
+Timing: heartbeat every 50 ms, election timeout randomised between 150 and 300 ms by default,
+configurable per group since version 1.3 (`heartbeat.interval.ms`, `election.timeout.min.ms`,
+`election.timeout.max.ms`, record `ElectionTiming`, decision D17); the shortest election timeout is
+also the length of the leader lease and of the leader stickiness window. Fixed: the
 first timer after start scaled by 6 (boot grace), a witness campaigns 3 times later, up to 1 MB of
 entries per `AppendEntries`, at most 2 `AppendEntries` in flight per follower.
 
@@ -631,6 +634,8 @@ Raftwerk makes the rules explicit:
 | `TokenVerifier` | Keycloak | a bean of that type (other identity provider) |
 | `ShardingStrategyFactory` | `RendezvousHash` | a bean of that type, or `ShardingStrategyFactory.named(class)` |
 | `LeaderValueSource` | system clock, `SecureRandom` | injected for tests |
+| `MonotonicClock` (leader contact, lease, stickiness) | `System.nanoTime()` | a `MonotonicClock` bean, or the `RaftNode` constructor (tests move it by hand) |
+| Random source of the election timeout | `java.util.Random` | the `RaftNode` constructor (tests fix the draw) |
 | `IssueListener` | Micrometer counters | another listener |
 
 No Raft class uses `@Component` or `@Autowired`; all of them can be built by hand, which is what
@@ -648,6 +653,7 @@ the tests do.
 | `snapshot.threshold`, `snapshot.chunk.size` | 100, 1 MB | Compaction and transfer |
 | `witness.log.retain` | 10000 | Entries a witness keeps |
 | `overload.max.pending.writes` / `.reads` | 5000 | Admission limits, 0 = off |
+| `heartbeat.interval.ms`, `election.timeout.min.ms`, `election.timeout.max.ms` | 50, 150, 300 | Election timing (D17); min at least twice the heartbeat, max not below min; the same on every server |
 | `rpc.timeout.request.vote.ms`, `.append.entries.ms`, `.install.snapshot.ms`, `.pre.vote.ms` | built-in | Per-RPC timeouts |
 | `tls.enabled`, `tls.mtls.enabled`, `tls.cert.path`, `tls.key.path`, `tls.ca.path`, `tls.reload.interval.seconds` | off, 30 s | Transport security |
 | `auth.keycloak.enabled`, `.issuer`, `.jwks.uri`, `.audience`, `.client.id`; `auth.role.read/write/admin` | off; `raft-read`, `raft-write`, `raft-admin` | Client channel authorisation |
@@ -733,6 +739,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | D14 | Spring wiring by `@Bean` only, `@ConditionalOnMissingBean` for extension points | Classes stay framework-free and testable by hand | Wiring lives in one place per module |
 | D15 | Role-dependent behaviour of `RaftNode` by the **State pattern** (`FollowerState`, `CandidateState`, `LeaderState`), one shared lock kept in the context | Removes the `role == LEADER` checks spread over the class; leader-only state cannot outlive its term; smaller, reviewable classes | Role classes are package-private and reach into the context's fields; a transition is only legal through `RaftNode` |
 | D16 | Committed entries are applied on **one apply thread per node, without the Raft lock**; the applied index moves after the state machine holds the entry and wakes waiting reads | A slow `apply` (database transaction) must not delay heartbeats and votes and cause elections; reads waiting for an index are told instead of polling | Snapshot capture and restore move to the apply thread too; tests that drive RPC handlers by hand wait for the apply thread; preparing state machines are kept apart from their `apply` by their monitor |
+| D17 | Heartbeat interval and election timeout range are **configuration** (`ElectionTiming`), the clock and random source of the election are **injected** (`MonotonicClock`, `RandomGenerator`) | The paper's 50/150/300 ms fit a LAN, not WireGuard links between data centres or Raspberry Pis; tests decide lease expiry and timeout draws without sleeping | Every server of a group must use the same values; a wrong pair is refused at start (min < 2 x heartbeat, max < min) |
 
 <div class="pagebreak"></div>
 

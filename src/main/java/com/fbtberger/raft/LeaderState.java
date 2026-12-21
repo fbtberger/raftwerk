@@ -158,7 +158,7 @@ final class LeaderState extends RoleState {
 
     heartbeatTask =
         node.scheduler.scheduleWithFixedDelay(
-            this::sendHeartbeats, 0, RaftNode.HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS);
+            this::sendHeartbeats, 0, node.timing().heartbeatIntervalMs(), TimeUnit.MILLISECONDS);
   }
 
   /**
@@ -374,7 +374,7 @@ final class LeaderState extends RoleState {
         peerId,
         role,
         matchIndex.getOrDefault(peerId, 0L),
-        lastAck == null ? -1L : RaftNode.nowMs() - lastAck);
+        lastAck == null ? -1L : node.nowMs() - lastAck);
   }
 
   private void appendPeerStatus(StringBuilder sb, String id, long lastLogIndex, String role) {
@@ -394,7 +394,7 @@ final class LeaderState extends RoleState {
         .append(" inflight=")
         .append(inflight)
         .append(" lastAck=")
-        .append(lastAck == null ? "never" : (RaftNode.nowMs() - lastAck) + "ms");
+        .append(lastAck == null ? "never" : (node.nowMs() - lastAck) + "ms");
     if (match < lastLogIndex) sb.append(" LAGGING");
     String failure = node.peerLastFailure.get(id);
     if (failure != null) sb.append(" lastError=").append(failure);
@@ -428,7 +428,7 @@ final class LeaderState extends RoleState {
     }
 
     long currentTerm = node.store.getCurrentTerm();
-    long sentAtMs = RaftNode.nowMs();
+    long sentAtMs = node.nowMs();
     long sequence = ++appendEntriesSent;
     long prevLogIndex = peerNextIndex - 1;
     long prevLogTerm = Math.max(0, node.store.getTermAt(prevLogIndex));
@@ -854,8 +854,8 @@ final class LeaderState extends RoleState {
    * {@code leaseRead()}, and an UP health check.
    */
   private boolean hasValidLease() {
-    long now = RaftNode.nowMs();
-    long window = RaftNode.ELECTION_TIMEOUT_MIN_MS;
+    long now = node.nowMs();
+    long window = node.timing().electionTimeoutMinMs();
 
     java.util.Set<String> fresh = new java.util.HashSet<>();
     fresh.add(node.config.selfId());
@@ -989,7 +989,7 @@ final class LeaderState extends RoleState {
                   node.lock.unlock();
                 }
               },
-              RaftNode.ELECTION_TIMEOUT_MAX_MS,
+              node.timing().electionTimeoutMaxMs(),
               TimeUnit.MILLISECONDS);
 
       replicateTo(targetId);

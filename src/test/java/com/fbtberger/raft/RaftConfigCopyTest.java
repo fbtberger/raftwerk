@@ -47,6 +47,7 @@ class RaftConfigCopyTest {
     assertEquals(RaftConfig.DEFAULT_WITNESS_LOG_RETAIN, cfg.witnessLogRetain());
     assertEquals(RaftConfig.DEFAULT_MAX_PENDING, cfg.maxPendingWrites());
     assertEquals(RaftConfig.DEFAULT_MAX_PENDING, cfg.maxPendingReads());
+    assertEquals(ElectionTiming.defaults(), cfg.electionTiming());
   }
 
   @Test
@@ -57,6 +58,9 @@ class RaftConfigCopyTest {
     p.setProperty("witness.log.retain", "42");
     p.setProperty("overload.max.pending.writes", "11");
     p.setProperty("overload.max.pending.reads", "13");
+    p.setProperty("heartbeat.interval.ms", "100");
+    p.setProperty("election.timeout.min.ms", "600");
+    p.setProperty("election.timeout.max.ms", "1200");
 
     RaftConfig cfg = RaftConfig.load(write(p));
 
@@ -65,6 +69,7 @@ class RaftConfigCopyTest {
     assertEquals(42, cfg.witnessLogRetain());
     assertEquals(11, cfg.maxPendingWrites());
     assertEquals(13, cfg.maxPendingReads());
+    assertEquals(new ElectionTiming(100, 600, 1200), cfg.electionTiming());
   }
 
   @Test
@@ -195,6 +200,7 @@ class RaftConfigCopyTest {
     assertEquals(expected.isLearner(), actual.isLearner());
     assertSame(expected.rpcTimeouts(), actual.rpcTimeouts());
     assertSame(expected.tlsConfig(), actual.tlsConfig());
+    assertEquals(expected.electionTiming(), actual.electionTiming());
   }
 
   private static Properties base() {

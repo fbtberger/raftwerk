@@ -35,6 +35,10 @@ snapshot.threshold=100
 snapshot.chunk.size=1048576
 metrics.port=0
 
+heartbeat.interval.ms=50
+election.timeout.min.ms=150
+election.timeout.max.ms=300
+
 rpc.timeout.request.vote.ms=1000
 rpc.timeout.append.entries.ms=2000
 rpc.timeout.install.snapshot.ms=30000
@@ -383,7 +387,7 @@ curl http://localhost:10091/metrics
 | `overload.max.pending.writes` | 5000 | Uncommitted commands accepted |
 | `overload.max.pending.reads` | 5000 | Waiting reads accepted |
 | `rpc.timeout.*.ms` | 1-30s | Per-RPC timeout |
-| `HEARTBEAT_INTERVAL_MS` | 50 | Heartbeat frequency |
-| `ELECTION_TIMEOUT_*_MS` | 150-300 | Election timeout range |
+| `heartbeat.interval.ms` | 50 | Heartbeat frequency |
+| `election.timeout.min.ms` / `.max.ms` | 150 / 300 | Election timeout range (min >= 2 x heartbeat) |
 | `MAX_BATCH_BYTES` | 1 MB | Max AppendEntries size |
 | `MAX_INFLIGHT_APPENDS` | 2 | Pipeline depth per peer |
