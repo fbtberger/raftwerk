@@ -59,6 +59,7 @@ class WitnessTest {
     RaftNode witness = node(witnessConfig(1_000, 1_000), store, given);
 
     assertTrue(witness.handleAppendEntries(batch(1, 5, 0, 5)).getSuccess());
+    witness.awaitApplyIdle();
 
     assertTrue(witness.isWitness());
     assertEquals(5, store.getLastLogIndex(), "the log is what a witness is there to hold");
@@ -70,6 +71,7 @@ class WitnessTest {
   void aWitnessRefusesEveryClientRequestAndSaysWhoLeads() throws Exception {
     RaftNode witness = node(witnessConfig(1_000, 1_000), wal("w"), new KeyValueStateMachine());
     assertTrue(witness.handleAppendEntries(batch(1, 2, 0, 2)).getSuccess());
+    witness.awaitApplyIdle();
 
     List<CompletableFuture<?>> refused =
         List.of(
@@ -94,6 +96,7 @@ class WitnessTest {
   void aWitnessDeclinesToTakeTheLeadOnRequestAndSaysWhy() throws Exception {
     RaftNode witness = node(witnessConfig(1_000, 1_000), wal("w"), new KeyValueStateMachine());
     assertTrue(witness.handleAppendEntries(batch(1, 2, 0, 2)).getSuccess());
+    witness.awaitApplyIdle();
 
     TimeoutNowResponse answer =
         witness.handleTimeoutNow(
@@ -123,6 +126,7 @@ class WitnessTest {
         node(witnessConfig(/*threshold*/ 5, /*retain*/ 10), store, new KeyValueStateMachine());
 
     assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    witness.awaitApplyIdle();
 
     assertEquals(20, witness.snapshotIndex(), "everything but the last ten committed entries");
     assertNull(store.getLogEntry(20));
@@ -137,6 +141,7 @@ class WitnessTest {
         node(witnessConfig(/*threshold*/ 50, /*retain*/ 10), wal("w"), new KeyValueStateMachine());
 
     assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    witness.awaitApplyIdle();
     assertEquals(0, witness.snapshotIndex());
 
     witness.snapshotNow();
@@ -161,6 +166,7 @@ class WitnessTest {
       request.addEntries(entry);
     }
     assertTrue(witness.handleAppendEntries(request.build()).getSuccess());
+    witness.awaitApplyIdle();
 
     assertEquals(20, witness.snapshotIndex());
     ClusterConfiguration stored =
@@ -174,6 +180,7 @@ class WitnessTest {
   void aWitnessRestartsFromItsCompactedLog() throws Exception {
     RaftNode witness = node(witnessConfig(5, 10), wal("w"), new KeyValueStateMachine());
     assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    witness.awaitApplyIdle();
     closeAll();
 
     RaftNode again = node(witnessConfig(5, 10), wal("w"), new KeyValueStateMachine());
@@ -191,6 +198,7 @@ class WitnessTest {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node(dataConfig("leader"), source, new KeyValueStateMachine());
     assertTrue(leaderSide.handleAppendEntries(batch(1, 40, 0, 40)).getSuccess());
+    leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
     assertTrue(source.getSnapshotMeta().dataLength > 0);
 
@@ -215,6 +223,7 @@ class WitnessTest {
   void aDataNodeRefusesToStartFromADirectoryAWitnessCompacted() throws Exception {
     RaftNode witness = node(witnessConfig(5, 10), wal("shared"), new KeyValueStateMachine());
     assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    witness.awaitApplyIdle();
     closeAll();
 
     // The flag was dropped from the properties file. Entries 1..20 are gone and no
@@ -238,6 +247,7 @@ class WitnessTest {
   void aWitnessMayTakeOverADataNodesDirectory() throws Exception {
     RaftNode data = node(dataConfig("w"), wal("shared"), new KeyValueStateMachine());
     assertTrue(data.handleAppendEntries(batch(1, 12, 0, 12)).getSuccess());
+    data.awaitApplyIdle();
     data.snapshotNow();
     closeAll();
 
@@ -245,6 +255,7 @@ class WitnessTest {
 
     assertEquals(12, witness.snapshotIndex());
     assertTrue(witness.handleAppendEntries(batch(13, 14, 12, 14)).getSuccess());
+    witness.awaitApplyIdle();
   }
 
   // ---- configuration -----------------------------------------------------
@@ -287,6 +298,7 @@ class WitnessTest {
               .setDone(offset + length >= transfer.totalLength)
               .build());
     }
+    follower.awaitApplyIdle();
   }
 
   private static ClusterConfiguration configuration(String... ids) {

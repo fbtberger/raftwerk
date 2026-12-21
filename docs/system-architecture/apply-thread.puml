@@ -1,0 +1,30 @@
+@startuml
+!include style.iuml
+autonumber
+participant "Transport thread\n(AppendEntries / commit)" as T
+participant "RaftNode\n(Raft lock)" as N
+participant "Apply thread\nraft-apply-<id>" as A
+participant "RaftStorage" as ST
+participant "StateMachine" as SM
+participant "AppliedIndex\n(waiters)" as AI
+participant "Waiting reads /\nclient futures" as W
+
+T -> N : lock
+T -> ST : append entries
+T -> N : commitIndex := n
+T -> A : signalApply()
+note right of A : signals are coalesced:\nat most one drain queued
+T -> N : unlock, answer RPC at once
+A -> N : lock
+A -> A : installed snapshot beyond\nlastApplied? restore first
+A -> ST : take batch (lastApplied+1 .. commitIndex,\nat most 256 entries)
+A -> N : unlock
+loop every entry of the batch, in log order
+  A -> SM : apply(index, command)\n(LeaderPreparation: under its monitor)
+  SM --> A : result
+  A -> AI : advanceTo(index)
+  AI -> W : complete waiters <= index
+  A -> W : complete client future of index
+end
+A -> A : snapshot due? capture (copy-on-write)\nand hand to the snapshot thread
+@enduml

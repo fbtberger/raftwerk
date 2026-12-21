@@ -58,6 +58,7 @@ class StreamingSnapshotTest {
     RaftNode node = node("a", wal("a"), sm, /*threshold*/ 5);
 
     assertTrue(node.handleAppendEntries(batch(1, 8, 0, 8)).getSuccess());
+    node.awaitApplyIdle();
     await().atMost(5, TimeUnit.SECONDS).until(() -> node.snapshotIndex() == 8);
 
     // A restart on the same directory: the state has to come back out of the file.
@@ -77,6 +78,7 @@ class StreamingSnapshotTest {
     RaftNode node = node("a", store, sm, /*threshold*/ 1_000);
 
     assertTrue(node.handleAppendEntries(batch(1, 3, 0, 3)).getSuccess());
+    node.awaitApplyIdle();
     node.snapshotNow();
 
     assertEquals(3, node.snapshotIndex());
@@ -92,6 +94,7 @@ class StreamingSnapshotTest {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node("leader", source, new StreamOnlyStateMachine(), 1_000);
     assertTrue(leaderSide.handleAppendEntries(taggedBatch(1, 40, 0, 40)).getSuccess());
+    leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
     assertEquals(1, leaderSide.clientSessionCount());
 
@@ -118,6 +121,7 @@ class StreamingSnapshotTest {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node("leader", source, new StreamOnlyStateMachine(), 1_000);
     assertTrue(leaderSide.handleAppendEntries(batch(1, 40, 0, 40)).getSuccess());
+    leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
 
     StreamOnlyStateMachine received = new StreamOnlyStateMachine();
@@ -129,8 +133,11 @@ class StreamingSnapshotTest {
     // place, or the connection lost a chunk.
     RaftNode.SnapshotTransfer transfer = new RaftNode.SnapshotTransfer(source.getSnapshotMeta());
     follower.handleInstallSnapshot(chunk(transfer, source, 0, 64));
+    follower.awaitApplyIdle();
     follower.handleInstallSnapshot(chunk(transfer, source, 64, 64));
+    follower.awaitApplyIdle();
     follower.handleInstallSnapshot(chunk(transfer, source, 400, 64));
+    follower.awaitApplyIdle();
 
     assertEquals(0, follower.snapshotIndex(), "half a snapshot is no snapshot");
     assertNull(received.get("k1"), "and nothing of it reached the state machine");
@@ -148,6 +155,7 @@ class StreamingSnapshotTest {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node("leader", source, new StreamOnlyStateMachine(), 1_000);
     assertTrue(leaderSide.handleAppendEntries(batch(1, 12, 0, 12)).getSuccess());
+    leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
 
     File followerDir = tempDir.resolve("follower").toFile();
@@ -178,6 +186,7 @@ class StreamingSnapshotTest {
     int chunks = 0;
     for (long offset = 0; offset < transfer.totalLength; offset += chunkSize) {
       follower.handleInstallSnapshot(chunk(transfer, source, offset, chunkSize));
+      follower.awaitApplyIdle();
       chunks++;
     }
     return chunks;

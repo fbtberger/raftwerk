@@ -145,6 +145,7 @@ class StateMachineMoveTest {
     batch.addEntries(named(5, StateMachineCatalog.NAME, StateMachineCatalog.retire(ALICE, "g2")));
 
     assertTrue(follower.handleAppendEntries(batch.build()).getSuccess());
+    follower.awaitApplyIdle();
     assertEquals(5, follower.appliedIndex());
     assertEquals(List.of("lunch"), calendars.of(ALICE).applied);
     assertEquals(List.of(ALICE), calendars.closed);
@@ -279,7 +280,10 @@ class StateMachineMoveTest {
             config("n1", false), store, registry(restarted), addr -> null, RaftMetrics.noop());
     nodes.add(again);
     again.start();
-    Await.until("single node becomes leader", 2_000, () -> again.role() == ServerRole.LEADER);
+    Await.until(
+        "single node becomes leader and has applied its first entry",
+        2_000,
+        () -> again.role() == ServerRole.LEADER && again.appliedIndex() >= again.state.noOpIndex());
 
     assertEquals(List.of("lunch"), restarted.of(ALICE).applied);
     assertEquals("FROZEN", closed(again.submitCommand(ALICE, utf8("dinner"))).reason());
@@ -339,7 +343,10 @@ class StateMachineMoveTest {
         new RaftNode(config(id, false), store, registry, addr -> null, RaftMetrics.noop());
     nodes.add(node);
     node.start();
-    Await.until("single node becomes leader", 2_000, () -> node.role() == ServerRole.LEADER);
+    Await.until(
+        "single node becomes leader and has applied its first entry",
+        2_000,
+        () -> node.role() == ServerRole.LEADER && node.appliedIndex() >= node.state.noOpIndex());
     return node;
   }
 

@@ -8,6 +8,7 @@ participant "RaftNode\n(leader)" as L
 participant "StateMachine\n(target name)" as SM
 participant "RaftStorage" as ST
 participant "Followers" as F
+participant "Apply thread" as AT
 participant "ClientSessions" as CS
 C -> A : Submit(state_machine, command,\nclient_id, sequence, acked_sequence)\n+ Bearer token
 A -> A : verify token offline (JWKS),\nrole raft-write
@@ -26,15 +27,18 @@ L -> F : AppendEntries (batched, pipelined)
 F --> L : success (matchIndex)
 ST --> L : fsync done
 L -> L : majority incl. own fsync:\ncommitIndex advances
-L -> CS : verdict(client_id, sequence)
+L -> AT : signalApply()
+note right of L : the Raft lock is released here;\napplying happens without it
+AT -> CS : verdict(client_id, sequence)
 alt NEW
-  L -> SM : apply(index, command)
-  SM --> L : result
-  L -> CS : record result
+  AT -> SM : apply(index, command)
+  SM --> AT : result
+  AT -> CS : record result
 else DUPLICATE
-  CS --> L : recorded result
+  CS --> AT : recorded result
 end
-L --> S : result
+AT -> AT : lastApplied := index
+AT --> S : complete the client's future (result)
 S --> C : SubmitResponse(result)
 note over F : every follower applies the same entry\nat the same index with the same verdict
 @enduml

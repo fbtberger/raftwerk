@@ -89,6 +89,7 @@ class ReviewDefectsRegressionTest {
             .setLeaderCommit(10);
     for (int i = 1; i <= 10; i++) seed.addEntries(set(i, 1, "k" + i));
     assertTrue(f.handleAppendEntries(seed.build()).getSuccess());
+    f.awaitApplyIdle();
     assertEquals(10, f.appliedIndex());
     String before = get(sm, "k10");
 
@@ -131,6 +132,7 @@ class ReviewDefectsRegressionTest {
             .setLeaderCommit(10);
     for (int i = 1; i <= 10; i++) seed.addEntries(set(i, 1, "k" + i));
     f.handleAppendEntries(seed.build());
+    f.awaitApplyIdle();
     assertEquals(10, f.commitIndex());
 
     AppendEntriesRequest.Builder resend =
@@ -142,6 +144,7 @@ class ReviewDefectsRegressionTest {
             .setLeaderCommit(20);
     for (int i = 1; i <= 3; i++) resend.addEntries(set(i, 1, "k" + i));
     f.handleAppendEntries(resend.build());
+    f.awaitApplyIdle();
     assertEquals(10, f.commitIndex(), "commitIndex went backwards");
   }
 
@@ -176,6 +179,7 @@ class ReviewDefectsRegressionTest {
             .setLeaderCommit(lostIndex);
     for (long i = 1; i <= lostIndex; i++) other.addEntries(set(i, term + 1, "theirs" + i));
     assertTrue(n.handleAppendEntries(other.build()).getSuccess());
+    n.awaitApplyIdle();
 
     boolean completedNormally;
     try {
@@ -284,6 +288,7 @@ class ReviewDefectsRegressionTest {
             .setLeaderCommit(2);
     for (int i = 1; i <= 8; i++) seed.addEntries(set(i, 1, "k" + i));
     assertTrue(f.handleAppendEntries(seed.build()).getSuccess());
+    f.awaitApplyIdle();
 
     // Leader: 1..2 term 1 (shared), 3 term 2.
     InMemoryStorage lStore = new InMemoryStorage();

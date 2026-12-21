@@ -25,6 +25,12 @@ package com.fbtberger.raft;
  * <ol>
  *   <li><b>Be fast and do no I/O.</b> {@code RaftNode} calls this under the Raft lock, between the
  *       leadership check and the append.
+ *   <li><b>Keep {@code apply} short as well.</b> {@code apply} runs on the apply thread, without
+ *       the Raft lock. To keep it apart from {@code prepare}, {@code appended} and {@code
+ *       leadershipLost}, which compare with what was applied, {@code RaftNode} holds this state
+ *       machine's monitor ({@code synchronized} on it) around each of them, {@code apply} included.
+ *       A {@code prepare} that arrives while an {@code apply} of the same state machine runs waits
+ *       for it -- holding the Raft lock. Other state machines are not affected.
  *   <li><b>Do not change state.</b> The command is not committed yet and may never be: a leader
  *       that loses its term discards uncommitted entries. State changes belong in {@code apply}.
  *   <li><b>Do not rely on being called.</b> It runs once per client submission on the server that
