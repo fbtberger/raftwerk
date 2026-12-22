@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.5 · 21 December 2026"
+date: "Version 1.6 · 22 December 2026"
 ---
 
 <div class="docinfo">
@@ -11,7 +11,7 @@ date: "Version 1.5 · 21 December 2026"
 |---|---|
 | **Product** | Raftwerk (repository `fbtberger/raftwerk`, artifact `com.fbtberger:fbtberger-raft` 1.0.0) |
 | **Licence** | Apache License 2.0 |
-| **Code base described** | `master` of 21 December 2026 (apply thread D16, election timing D17, node components D18) |
+| **Code base described** | `master` of 22 December 2026 (apply thread D16, election timing D17, node components D18, snapshot formats D19) |
 | **Audience** | Developers who build on Raftwerk, architects who evaluate it, operators who run it |
 | **Structure** | arc42, sections 1 to 12, plus appendices |
 | **Diagrams** | UML (PlantUML sources in `docs/system-architecture/*.puml` and `docs/*.puml`) |
@@ -451,7 +451,7 @@ receives the snapshot in chunks (default 1 MB, one per heartbeat), writes each c
 storage; at the end the apply thread restores the state machines from the stored stream before it
 applies the next entry. Client sessions and the
 cluster configuration travel with the snapshot. A snapshot costs one chunk of memory whatever
-the size of the state; one payload is limited to 2 GiB.
+the size of the state. Since version 1.6 a payload may exceed 2 GiB (8-byte lengths, D19).
 
 ![Chunked snapshot transfer](../snapshot.png){width=80%}
 
@@ -619,7 +619,9 @@ Raftwerk makes the rules explicit:
 | Log entry (`LogEntry`) | Protobuf: term, and one of `command`, `configuration` or `named_command` (name + bytes); optional session tag (`client_id`, `sequence`, `acked_sequence`) |
 | WAL frame | `[4-byte length][4-byte CRC32][protobuf bytes]`; a frame with a bad checksum ends the log at recovery |
 | Snapshot | Metadata (index, term, configuration, session table) plus payload; the payload is the application's bytes or the section container of the registry |
-| Snapshot on the wire | `[4B smLen][smData][cfgData]`, with sessions `[4B smLen|top bit][smData][4B cfgLen][cfgData][sessionData]`, compatible with older nodes |
+| Snapshot on the wire | `InstallSnapshotRequest.format` 0 (every version): `[4B smLen][smData][cfgData]`, with sessions `[4B smLen|top bit][smData][4B cfgLen][cfgData][sessionData]`. Format 2 (D19), only for a payload above 2 GiB: `[1B flags][8B smLen]` instead of the 4-byte word, the rest alike. A follower refuses a format it does not know and keeps its state |
+| Snapshot file (`WalStorage`) | Version 2: `[8B magic][8B index][8B term][8B smLen][smData][4B cfgLen][cfgData][4B sessionLen][sessionData]`. Version 1 (before 1.6, still read): no magic, `[4B smLen]`, session table optional |
+| Section of the state machine container | `[2B nameLen][name][4B length][bytes]`; a section above 2 GiB writes `-1` and an 8-byte length (D19) |
 | Catalog | `CatalogSnapshot` with entries and import buffers, section `raft.catalog` |
 | Issuer | `IssuerSnapshot`, section `fbt.values` |
 
@@ -723,6 +725,10 @@ the tests do.
 Rolling upgrades are supported: snapshot and log formats are backwards compatible, a new field is
 optional. The rule for features that change how the log is interpreted (sessions, named state
 machines, catalog): upgrade **every server** first, then the clients that use the feature.
+Snapshots (D19): the stream to a follower and the container sections keep the old layout whenever
+it fits, so mixed versions exchange everything they could before. `WalStorage` writes its snapshot
+file in version 2 from 1.6 on; a server that has taken a snapshot since cannot go back to an older
+release without deleting its data directory (it then catches up from the leader).
 
 ## 8.10 Testing and quality assurance
 
@@ -761,6 +767,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | D16 | Committed entries are applied on **one apply thread per node, without the Raft lock**; the applied index moves after the state machine holds the entry and wakes waiting reads | A slow `apply` (database transaction) must not delay heartbeats and votes and cause elections; reads waiting for an index are told instead of polling | Snapshot capture and restore move to the apply thread too; tests that drive RPC handlers by hand wait for the apply thread; preparing state machines are kept apart from their `apply` by their monitor |
 | D17 | Heartbeat interval and election timeout range are **configuration** (`ElectionTiming`), the clock and random source of the election are **injected** (`MonotonicClock`, `RandomGenerator`) | The paper's 50/150/300 ms fit a LAN, not WireGuard links between data centres or Raspberry Pis; tests decide lease expiry and timeout draws without sleeping | Every server of a group must use the same values; a wrong pair is refused at start (min < 2 x heartbeat, max < min) |
 | D18 | The concerns of `RaftNode` that do not depend on the role live in **components** (`Membership`, `CommandIntake`, `ReadPath`, `Applier`, `SnapshotKeeper`); the node keeps state, lock, transitions and the public API | One class per concern can be read and reviewed on its own; the public API stays stable for applications | Components reach into the node's package-private fields like the role objects; the node's public methods are thin delegates |
+| D19 | Snapshot lengths are **8 bytes** where 4 do not suffice: stream format 2 to followers, version 2 of the `WalStorage` snapshot file, a marked 8-byte length for a container section. The old layouts are still read, and still written on the wire where they fit | The 31-bit length word limited a payload to 2 GiB, and a leader silently could not send a larger one; the stream needed a way to say which layout follows | A follower before 1.6 refuses a snapshot above 2 GiB; a node that wrote a version 2 snapshot file cannot be downgraded with its data directory |
 
 <div class="pagebreak"></div>
 
@@ -790,7 +797,7 @@ machines, catalog): upgrade **every server** first, then the clients that use th
 | Lease reads depend on clocks | Large drift could break linearizability of `LEASE` | `READ_INDEX` is the default; NTP required |
 | Revoked tokens valid until expiry | Accepted for availability | Short token lifetimes |
 | Session table bound 4,096 clients | A retry can lose protection if more clients are active meanwhile | Bound is a constant to stay deterministic; documented |
-| Snapshot payload limit 2 GiB | Large states cannot be sent | Shard into groups or several named state machines |
+| Large snapshots (no format limit since D19) | A payload of many GiB takes long to send at one chunk per heartbeat, and a follower before 1.6 cannot take one above 2 GiB | Shard into groups or several named state machines; upgrade every server before a state grows past 2 GiB |
 | Witness/learner role is a node property, not part of the configuration | Other nodes learn it only from a refused `TimeoutNow` | Documented; deploy as 2+1 |
 | Moves between groups are not atomic | A stopped mover leaves `FROZEN` / `IMPORTING` | Every step can be continued or undone; statuses are visible |
 | Netty and Hadoop RPC transports are not in the default wiring | Less exercised in production than gRPC | Covered by `MultiTransportClusterTest` |

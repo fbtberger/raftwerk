@@ -162,6 +162,11 @@ message InstallSnapshotRequest {
   int64 offset = 5;   // byte offset where this chunk starts in the snapshot
   bytes data = 6;     // raw bytes of the snapshot chunk starting at offset
   bool done = 7;      // true if this is the last chunk
+  // Layout of the stream (the same on every chunk): 0 = 4-byte header, payload
+  // below 2 GiB, the layout every version reads; 2 = 9-byte header (flags byte,
+  // 8-byte payload length), sent only for a payload the 4-byte header cannot
+  // describe. A server that predates the field reads 0.
+  int32 format = 8;
 }
 
 message InstallSnapshotResponse {

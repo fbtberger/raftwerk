@@ -456,24 +456,45 @@ public final class StateMachineRegistry {
           sections.get(i).writeTo(section);
         }
         long length = Files.size(spool);
-        if (length > Integer.MAX_VALUE) {
-          throw new IOException(
-              "the snapshot of state machine '"
-                  + names.get(i)
-                  + "' is "
-                  + length
-                  + " bytes; a section holds at most "
-                  + Integer.MAX_VALUE);
-        }
         data.writeShort(name.length);
         data.write(name);
-        data.writeInt((int) length);
+        writeSectionLength(data, length);
         Files.copy(spool, data);
       } finally {
         Files.deleteIfExists(spool);
       }
     }
     data.flush();
+  }
+
+  /**
+   * Marks a section length that does not fit four bytes: an 8-byte length follows (decision D19). A
+   * length that fits is written as before, so a container is the same bytes as in earlier versions
+   * unless one section is larger than 2 GiB, which those versions could not write at all.
+   */
+  static final int SECTION_LENGTH_FOLLOWS = -1;
+
+  static void writeSectionLength(DataOutputStream data, long length) throws IOException {
+    if (length <= Integer.MAX_VALUE) {
+      data.writeInt((int) length);
+    } else {
+      data.writeInt(SECTION_LENGTH_FOLLOWS);
+      data.writeLong(length);
+    }
+  }
+
+  static long readSectionLength(DataInputStream data) throws IOException {
+    int length = data.readInt();
+    if (length >= 0) {
+      return length;
+    }
+    if (length == SECTION_LENGTH_FOLLOWS) {
+      long wide = data.readLong();
+      if (wide > Integer.MAX_VALUE) {
+        return wide;
+      }
+    }
+    throw new IllegalArgumentException("snapshot section is cut off");
   }
 
   /**
@@ -509,10 +530,7 @@ public final class StateMachineRegistry {
       try {
         byte[] name = new byte[(first << 8) | data.readUnsignedByte()];
         data.readFully(name);
-        int length = data.readInt();
-        if (length < 0) {
-          throw new IllegalArgumentException("snapshot section is cut off");
-        }
+        long length = readSectionLength(data);
         String sectionName = new String(name, StandardCharsets.UTF_8);
         if (!fixedDone && !sectionName.isEmpty() && !named.containsKey(sectionName)) {
           // The first attached section: the fixed ones are through. One of them that had

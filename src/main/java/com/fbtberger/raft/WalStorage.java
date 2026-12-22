@@ -339,10 +339,27 @@ public final class WalStorage implements RaftStorage {
   //
   // Only the metadata is held in memory. The payload is written to the file as a
   // stream and read back from it as a stream or a chunk at a time, so its size is a
-  // question of disk and not of heap. The 4-byte length bounds a payload at 2 GiB.
+  // question of disk and not of heap.
+  //
+  // Two layouts of the file (decision D19). Version 2, which this class writes:
+  //   [8 magic][8 lastIncludedIndex][8 lastIncludedTerm][8 payloadLength][payload]
+  //   [4 cfgLen][cfg][4 sessionLen][sessions]
+  // Version 1, written before 2026-12-22 and still read: no magic, a 4-byte payload
+  // length (so at most 2 GiB), and the session table may be missing at the end.
+  // The magic is negative, a value no snapshot index can have, so the first eight
+  // bytes tell the two apart.
 
-  /** Where the payload starts in the snapshot file. */
-  private static final int SNAPSHOT_PAYLOAD_OFFSET = Long.BYTES + Long.BYTES + Integer.BYTES;
+  /** Opens a version 2 snapshot file. */
+  static final long SNAPSHOT_FILE_V2_MAGIC = 0xFB7A_F75E_5353_0002L;
+
+  /** Where the payload starts in a version 2 snapshot file. */
+  static final int SNAPSHOT_V2_PAYLOAD_OFFSET = 4 * Long.BYTES;
+
+  /** Where the payload starts in a version 1 snapshot file. */
+  static final int SNAPSHOT_V1_PAYLOAD_OFFSET = Long.BYTES + Long.BYTES + Integer.BYTES;
+
+  /** Where the payload of the stored snapshot starts in its file. Guarded by {@code this}. */
+  private int snapshotPayloadOffset = SNAPSHOT_V2_PAYLOAD_OFFSET;
 
   @Override
   public synchronized long getSnapshotIndex() {
@@ -363,9 +380,16 @@ public final class WalStorage implements RaftStorage {
   @Override
   public synchronized Snapshot getSnapshot() {
     if (snapshotMeta == null) return null;
+    if (snapshotMeta.dataLength > Integer.MAX_VALUE - 8) {
+      throw new UncheckedIOException(
+          new IOException(
+              "snapshot payload of "
+                  + snapshotMeta.dataLength
+                  + " bytes does not fit an array; read it with openSnapshotData"));
+    }
     byte[] payload = new byte[(int) snapshotMeta.dataLength];
     try (RandomAccessFile file = new RandomAccessFile(snapshotFile, "r")) {
-      file.seek(SNAPSHOT_PAYLOAD_OFFSET);
+      file.seek(snapshotPayloadOffset);
       file.readFully(payload);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
@@ -385,7 +409,7 @@ public final class WalStorage implements RaftStorage {
     // over the path while the caller is still reading.
     FileInputStream in = new FileInputStream(snapshotFile);
     try {
-      in.skipNBytes(SNAPSHOT_PAYLOAD_OFFSET);
+      in.skipNBytes(snapshotPayloadOffset);
     } catch (IOException e) {
       in.close();
       throw e;
@@ -404,7 +428,7 @@ public final class WalStorage implements RaftStorage {
     int available = (int) Math.max(0, Math.min(length, snapshotMeta.dataLength - offset));
     if (available == 0) return 0;
     try (RandomAccessFile file = new RandomAccessFile(snapshotFile, "r")) {
-      file.seek(SNAPSHOT_PAYLOAD_OFFSET + offset);
+      file.seek(snapshotPayloadOffset + offset);
       file.readFully(target, targetOffset, available);
     }
     return available;
@@ -430,9 +454,10 @@ public final class WalStorage implements RaftStorage {
       throws IOException {
     File tmp = new File(dataDir, "snapshot.tmp." + snapshotTmpCounter.incrementAndGet());
     RandomAccessFile file = new RandomAccessFile(tmp, "rw");
+    file.writeLong(SNAPSHOT_FILE_V2_MAGIC);
     file.writeLong(lastIncludedIndex);
     file.writeLong(lastIncludedTerm);
-    file.writeInt(0); // payload length, patched in at commit when it is known
+    file.writeLong(0); // payload length, patched in at commit when it is known
     java.io.OutputStream payload =
         new java.io.BufferedOutputStream(new FileOutputStream(file.getFD()), 1 << 16);
     return new SnapshotSink() {
@@ -446,13 +471,7 @@ public final class WalStorage implements RaftStorage {
       @Override
       public void commit(byte[] configurationData, byte[] sessionData) throws IOException {
         payload.flush();
-        long payloadLength = file.length() - SNAPSHOT_PAYLOAD_OFFSET;
-        if (payloadLength > Integer.MAX_VALUE) {
-          throw new IOException(
-              "snapshot payload of "
-                  + payloadLength
-                  + " bytes exceeds the 2 GiB this file format can describe");
-        }
+        long payloadLength = file.length() - SNAPSHOT_V2_PAYLOAD_OFFSET;
         file.seek(file.length());
         file.writeInt(configurationData.length);
         file.write(configurationData);
@@ -460,8 +479,8 @@ public final class WalStorage implements RaftStorage {
         // table existed simply ends before this, and recovery reads that as empty.
         file.writeInt(sessionData.length);
         file.write(sessionData);
-        file.seek(Long.BYTES + Long.BYTES);
-        file.writeInt((int) payloadLength);
+        file.seek(3 * Long.BYTES);
+        file.writeLong(payloadLength);
         file.getFD().sync();
         file.close();
         finished = true;
@@ -506,6 +525,7 @@ public final class WalStorage implements RaftStorage {
     }
     syncDirectory();
     this.snapshotMeta = meta;
+    this.snapshotPayloadOffset = SNAPSHOT_V2_PAYLOAD_OFFSET;
 
     index.headMap(meta.lastIncludedIndex, true).clear();
 
@@ -554,16 +574,22 @@ public final class WalStorage implements RaftStorage {
     try (DataInputStream dis =
         new DataInputStream(
             new java.io.BufferedInputStream(new FileInputStream(snapshotFile), 1 << 16))) {
-      long lastIdx = dis.readLong();
+      long first = dis.readLong();
+      boolean v2 = first == SNAPSHOT_FILE_V2_MAGIC;
+      long lastIdx = v2 ? dis.readLong() : first;
       long lastTerm = dis.readLong();
-      int payloadLength = dis.readInt();
+      long payloadLength = v2 ? dis.readLong() : dis.readInt();
+      if (payloadLength < 0) {
+        throw new IOException("snapshot file gives a negative payload length: " + payloadLength);
+      }
       dis.skipNBytes(payloadLength); // the payload stays on disk
       int cfgLen = dis.readInt();
       byte[] cfgData = dis.readNBytes(cfgLen);
       byte[] sessionData = new byte[0];
-      if (dis.available() >= Integer.BYTES) {
+      if (v2 || dis.available() >= Integer.BYTES) {
         sessionData = dis.readNBytes(dis.readInt());
       }
+      this.snapshotPayloadOffset = v2 ? SNAPSHOT_V2_PAYLOAD_OFFSET : SNAPSHOT_V1_PAYLOAD_OFFSET;
       this.snapshotMeta = new SnapshotMeta(lastIdx, lastTerm, cfgData, sessionData, payloadLength);
       this.lastLogIndex = lastIdx;
       this.lastLogTerm = lastTerm;

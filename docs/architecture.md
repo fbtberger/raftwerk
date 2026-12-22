@@ -546,8 +546,10 @@ temporary file and changes nothing.
 default to them. Such a state machine still builds its own array; overriding the
 three streaming methods removes that last copy.
 
-**Limit**: the length word leaves 31 bits, so one snapshot payload is at most
-2 GiB. A leader with a larger snapshot logs the reason and does not send it.
+**Limit**: none since 2026-12-22. A payload up to 2 GiB is sent with the original
+4-byte length word (stream format 0); a larger one with format 2, a flags byte and
+an 8-byte length, announced in `InstallSnapshotRequest.format`. See decision D19 in
+the system architecture.
 
 \newpage
 

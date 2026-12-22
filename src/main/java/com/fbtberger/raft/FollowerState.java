@@ -213,8 +213,19 @@ final class FollowerState extends NonLeaderState {
         || snapshotReceiver == null
         || snapshotReceiver.lastIncludedIndex != request.getLastIncludedIndex()) {
       discardSnapshotReceiverLocked();
+      if (RaftNode.snapshotHeaderLength(request.getFormat()) < 0) {
+        // A newer leader's layout. Refusing every chunk keeps the stored snapshot and the
+        // log as they are; the leader keeps trying until this server is upgraded too.
+        throw new IllegalArgumentException(
+            "snapshot "
+                + request.getLastIncludedIndex()
+                + " comes in stream format "
+                + request.getFormat()
+                + ", which this version does not read");
+      }
       snapshotReceiver =
-          new SnapshotReceiver(request.getLastIncludedIndex(), request.getLastIncludedTerm());
+          new SnapshotReceiver(
+              request.getLastIncludedIndex(), request.getLastIncludedTerm(), request.getFormat());
     }
 
     if (request.getOffset() != snapshotReceiver.expectedOffset) {
@@ -287,7 +298,8 @@ final class FollowerState extends NonLeaderState {
     final long lastIncludedTerm;
     long expectedOffset;
 
-    private final byte[] header = new byte[Integer.BYTES];
+    private final int format;
+    private final byte[] header;
     private int headerFilled;
     private boolean hasSessions;
     private long payloadLength;
@@ -295,9 +307,11 @@ final class FollowerState extends NonLeaderState {
     private RaftStorage.SnapshotSink sink;
     private final ByteArrayOutputStream trailer = new ByteArrayOutputStream();
 
-    SnapshotReceiver(long lastIncludedIndex, long lastIncludedTerm) {
+    SnapshotReceiver(long lastIncludedIndex, long lastIncludedTerm, int format) {
       this.lastIncludedIndex = lastIncludedIndex;
       this.lastIncludedTerm = lastIncludedTerm;
+      this.format = format;
+      this.header = new byte[RaftNode.snapshotHeaderLength(format)];
     }
 
     void accept(ByteString data) throws IOException {
@@ -307,9 +321,14 @@ final class FollowerState extends NonLeaderState {
         header[headerFilled++] = data.byteAt(position++);
       }
       if (headerFilled == header.length && sink == null) {
-        int head = RaftNode.readInt(header, 0);
-        hasSessions = (head & RaftNode.SNAPSHOT_HAS_SESSIONS) != 0;
-        payloadLength = head & ~RaftNode.SNAPSHOT_HAS_SESSIONS;
+        RaftNode.SnapshotHeader parsed;
+        try {
+          parsed = RaftNode.SnapshotHeader.parse(format, header);
+        } catch (IllegalArgumentException e) {
+          throw new IOException(e.getMessage(), e);
+        }
+        hasSessions = parsed.withSessions();
+        payloadLength = parsed.payloadLength();
         sink = node.store.beginSnapshot(lastIncludedIndex, lastIncludedTerm);
       }
       if (sink != null && position < size) {

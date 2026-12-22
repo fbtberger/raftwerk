@@ -469,8 +469,9 @@ open build/reports/jacoco/test/html/index.html
   behind than `witness.log.retain` entries can only catch up from another data
   node. Never start a data node on a directory a witness has used; the node
   refuses to start in that case.
-- **Snapshot size**: one snapshot payload is at most 2 GiB (31-bit length word in
-  the transfer format). State machines that only implement the array methods
+- **Snapshot size**: no limit in the formats since 2026-12-22 (8-byte lengths when
+  a payload exceeds 2 GiB; every server of the group must run that version before a
+  state grows past 2 GiB). State machines that only implement the array methods
   (`takeSnapshot`, `restoreSnapshot(byte[])`) still build their state as one array;
   override the streaming methods to avoid that.
 - **Token revocation**: tokens are verified offline, so one revoked in Keycloak
