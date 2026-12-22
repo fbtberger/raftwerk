@@ -124,17 +124,18 @@ class SnapshotFormatTest {
     data.write(payload);
     data.write(configuration);
 
-    node.handleInstallSnapshot(
-        InstallSnapshotRequest.newBuilder()
-            .setTerm(1)
-            .setLeaderId("n2")
-            .setLastIncludedIndex(7)
-            .setLastIncludedTerm(1)
-            .setOffset(0)
-            .setData(ByteString.copyFrom(stream.toByteArray()))
-            .setDone(true)
-            .setFormat(RaftNode.SNAPSHOT_FORMAT_LONG_LENGTH)
-            .build());
+    node.peerRpcHandler()
+        .handleInstallSnapshot(
+            InstallSnapshotRequest.newBuilder()
+                .setTerm(1)
+                .setLeaderId("n2")
+                .setLastIncludedIndex(7)
+                .setLastIncludedTerm(1)
+                .setOffset(0)
+                .setData(ByteString.copyFrom(stream.toByteArray()))
+                .setDone(true)
+                .setFormat(RaftNode.SNAPSHOT_FORMAT_LONG_LENGTH)
+                .build());
 
     assertEquals(7, store.getSnapshotMeta().lastIncludedIndex);
     assertEquals(payload.length, store.getSnapshotMeta().dataLength);
@@ -150,17 +151,18 @@ class SnapshotFormatTest {
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                node.handleInstallSnapshot(
-                    InstallSnapshotRequest.newBuilder()
-                        .setTerm(1)
-                        .setLeaderId("n2")
-                        .setLastIncludedIndex(7)
-                        .setLastIncludedTerm(1)
-                        .setOffset(0)
-                        .setData(ByteString.copyFrom(new byte[16]))
-                        .setDone(true)
-                        .setFormat(7)
-                        .build()));
+                node.peerRpcHandler()
+                    .handleInstallSnapshot(
+                        InstallSnapshotRequest.newBuilder()
+                            .setTerm(1)
+                            .setLeaderId("n2")
+                            .setLastIncludedIndex(7)
+                            .setLastIncludedTerm(1)
+                            .setOffset(0)
+                            .setData(ByteString.copyFrom(new byte[16]))
+                            .setDone(true)
+                            .setFormat(7)
+                            .build()));
 
     assertTrue(refused.getMessage().contains("format 7"), refused.getMessage());
     assertEquals(0, store.getSnapshotIndex());

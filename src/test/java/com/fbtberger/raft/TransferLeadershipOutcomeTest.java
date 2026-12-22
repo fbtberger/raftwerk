@@ -74,14 +74,15 @@ class TransferLeadershipOutcomeTest {
     // What winning looks like from here: the target's new term arrives and this node
     // stops being the leader. Delivered through the public RPC surface, so the test
     // depends on the same path the network does.
-    node.handleAppendEntries(
-        AppendEntriesRequest.newBuilder()
-            .setTerm(store.getCurrentTerm() + 1)
-            .setLeaderId("n2")
-            .setPrevLogIndex(0)
-            .setPrevLogTerm(0)
-            .setLeaderCommit(0)
-            .build());
+    node.peerRpcHandler()
+        .handleAppendEntries(
+            AppendEntriesRequest.newBuilder()
+                .setTerm(store.getCurrentTerm() + 1)
+                .setLeaderId("n2")
+                .setPrevLogIndex(0)
+                .setPrevLogTerm(0)
+                .setLeaderCommit(0)
+                .build());
     assertFalse(node.role() == ServerRole.LEADER, "the node should have stepped down");
 
     // Only now does the response fail -- the order a real cancellation arrives in.
@@ -192,7 +193,7 @@ class TransferLeadershipOutcomeTest {
                 node.submitCommand("SET b 2".getBytes(StandardCharsets.UTF_8))
                     .get(3, TimeUnit.SECONDS));
     assertTrue(
-        refused.getCause() instanceof RaftNode.NotLeaderException,
+        refused.getCause() instanceof NotLeaderException,
         "a write here makes the candidate's log stale: " + refused.getCause());
   }
 

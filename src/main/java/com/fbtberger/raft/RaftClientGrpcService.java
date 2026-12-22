@@ -201,12 +201,12 @@ public final class RaftClientGrpcService extends RaftClientServiceGrpc.RaftClien
           .setClosedReason(closed.reason())
           .setRedirect(closed.redirect())
           .setError(closed.getMessage());
-    } else if (cause instanceof RaftNode.OverloadedException overloaded) {
+    } else if (cause instanceof OverloadedException overloaded) {
       builder
           .setOverloaded(true)
           .setRetryAfterMs(overloaded.retryAfterMs)
           .setError(overloaded.getMessage());
-    } else if (cause instanceof RaftNode.NotLeaderException nle) {
+    } else if (cause instanceof NotLeaderException nle) {
       if (nle.leaderHint != null) {
         builder.setLeaderHint(nle.leaderHint);
       }
@@ -231,12 +231,12 @@ public final class RaftClientGrpcService extends RaftClientServiceGrpc.RaftClien
           .setClosedReason(closed.reason())
           .setRedirect(closed.redirect())
           .setError(closed.getMessage());
-    } else if (cause instanceof RaftNode.OverloadedException overloaded) {
+    } else if (cause instanceof OverloadedException overloaded) {
       builder
           .setOverloaded(true)
           .setRetryAfterMs(overloaded.retryAfterMs)
           .setError(overloaded.getMessage());
-    } else if (cause instanceof RaftNode.NotLeaderException nle) {
+    } else if (cause instanceof NotLeaderException nle) {
       if (nle.leaderHint != null) {
         builder.setLeaderHint(nle.leaderHint);
       }
@@ -257,13 +257,13 @@ public final class RaftClientGrpcService extends RaftClientServiceGrpc.RaftClien
   private static ReconfigurationResponse reconfigurationFailure(Throwable cause) {
     ReconfigurationResponse.Builder builder =
         ReconfigurationResponse.newBuilder().setSuccess(false);
-    if (cause instanceof RaftNode.NotLeaderException nle) {
+    if (cause instanceof NotLeaderException nle) {
       if (nle.leaderHint != null) {
         builder.setLeaderHint(nle.leaderHint);
       }
       builder.setError("not leader");
     } else {
-      // Covers RaftNode.ConfigurationChangeException (already-a-member,
+      // Covers ConfigurationChangeException (already-a-member,
       // not-a-member, last-member, change-in-flight) -- none of those
       // come with a leader hint, just a human-readable reason.
       builder.setError(cause.getMessage() != null ? cause.getMessage() : cause.toString());

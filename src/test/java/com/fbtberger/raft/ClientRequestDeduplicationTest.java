@@ -102,7 +102,7 @@ class ClientRequestDeduplicationTest {
             ExecutionException.class,
             () -> leader.submitCommand(INCREMENT, "client-a", 1, 0).get(5, TimeUnit.SECONDS));
 
-    assertInstanceOf(RaftNode.StaleClientRequestException.class, refused.getCause());
+    assertInstanceOf(StaleClientRequestException.class, refused.getCause());
     assertEquals(2, counter.value());
   }
 

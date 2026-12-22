@@ -180,7 +180,7 @@ final class LeaderState extends RoleState {
       leaderTransferTimeout = null;
     }
     for (ReadBarrier rb : pendingReadBarriers) {
-      rb.future.completeExceptionally(new RaftNode.NotLeaderException(null));
+      rb.future.completeExceptionally(RaftNode.notLeader(null));
     }
     pendingReadBarriers.clear();
     node.failUncommittedClientRequestsLocked();
@@ -273,7 +273,7 @@ final class LeaderState extends RoleState {
     if (maxReads > 0 && pendingReadBarriers.size() >= maxReads) {
       node.metrics.clientOverloaded(false);
       return CompletableFuture.failedFuture(
-          new RaftNode.OverloadedException("reads", pendingReadBarriers.size()));
+          RaftNode.overloaded("reads", pendingReadBarriers.size()));
     }
     ReadBarrier barrier = new ReadBarrier(ri, appendEntriesSent);
     pendingReadBarriers.add(barrier);
@@ -925,7 +925,7 @@ final class LeaderState extends RoleState {
     node.lock.lock();
     try {
       if (!isCurrent()) {
-        result.completeExceptionally(new RaftNode.NotLeaderException(node.currentLeaderId));
+        result.completeExceptionally(RaftNode.notLeader(node.currentLeaderId));
         return result;
       }
       if (!node.currentConfiguration.containsKey(targetId)) {

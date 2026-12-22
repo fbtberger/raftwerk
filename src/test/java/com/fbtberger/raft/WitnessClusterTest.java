@@ -214,12 +214,12 @@ class WitnessClusterTest {
         assertThrows(
             ExecutionException.class,
             () -> nodes.get("w").submitCommand("SET c 3".getBytes()).get(2, TimeUnit.SECONDS));
-    assertInstanceOf(RaftNode.NotLeaderException.class, refused.getCause());
+    assertInstanceOf(NotLeaderException.class, refused.getCause());
     ExecutionException readRefused =
         assertThrows(
             ExecutionException.class,
             () -> nodes.get("w").query("GET a".getBytes()).get(2, TimeUnit.SECONDS));
-    assertInstanceOf(RaftNode.NotLeaderException.class, readRefused.getCause());
+    assertInstanceOf(NotLeaderException.class, readRefused.getCause());
   }
 
   @Test

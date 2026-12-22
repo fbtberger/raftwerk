@@ -151,19 +151,20 @@ class ReadIndexBarrierTest {
     // A new leader in a much higher term announces itself. (RaftNode exposes no currentTerm(),
     // and it does not need to: an election here reaches term 1 or 2, so 1000 is unambiguously
     // higher and the node must step down.)
-    node.handleAppendEntries(
-        AppendEntriesRequest.newBuilder()
-            .setTerm(1000)
-            .setLeaderId("n2")
-            .setPrevLogIndex(0)
-            .setPrevLogTerm(0)
-            .setLeaderCommit(0)
-            .build());
+    node.peerRpcHandler()
+        .handleAppendEntries(
+            AppendEntriesRequest.newBuilder()
+                .setTerm(1000)
+                .setLeaderId("n2")
+                .setPrevLogIndex(0)
+                .setPrevLogTerm(0)
+                .setLeaderCommit(0)
+                .build());
 
     ExecutionException thrown =
         assertThrows(ExecutionException.class, () -> read.get(OK, TimeUnit.MILLISECONDS));
     assertInstanceOf(
-        RaftNode.NotLeaderException.class,
+        NotLeaderException.class,
         thrown.getCause(),
         "a pending read must fail as 'not the leader', not hang and not succeed");
   }

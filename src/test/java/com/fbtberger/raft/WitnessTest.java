@@ -58,7 +58,7 @@ class WitnessTest {
     RaftStorage store = wal("w");
     RaftNode witness = node(witnessConfig(1_000, 1_000), store, given);
 
-    assertTrue(witness.handleAppendEntries(batch(1, 5, 0, 5)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 5, 0, 5)).getSuccess());
     witness.awaitApplyIdle();
 
     assertTrue(witness.isWitness());
@@ -70,7 +70,7 @@ class WitnessTest {
   @Test
   void aWitnessRefusesEveryClientRequestAndSaysWhoLeads() throws Exception {
     RaftNode witness = node(witnessConfig(1_000, 1_000), wal("w"), new KeyValueStateMachine());
-    assertTrue(witness.handleAppendEntries(batch(1, 2, 0, 2)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 2, 0, 2)).getSuccess());
     witness.awaitApplyIdle();
 
     List<CompletableFuture<?>> refused =
@@ -86,8 +86,7 @@ class WitnessTest {
     for (CompletableFuture<?> future : refused) {
       ExecutionException failure =
           assertThrows(ExecutionException.class, () -> future.get(2, TimeUnit.SECONDS));
-      RaftNode.NotLeaderException notLeader =
-          assertInstanceOf(RaftNode.NotLeaderException.class, failure.getCause());
+      NotLeaderException notLeader = assertInstanceOf(NotLeaderException.class, failure.getCause());
       assertEquals("leader", notLeader.leaderHint, "a client has to learn where to go instead");
     }
   }
@@ -95,12 +94,14 @@ class WitnessTest {
   @Test
   void aWitnessDeclinesToTakeTheLeadOnRequestAndSaysWhy() throws Exception {
     RaftNode witness = node(witnessConfig(1_000, 1_000), wal("w"), new KeyValueStateMachine());
-    assertTrue(witness.handleAppendEntries(batch(1, 2, 0, 2)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 2, 0, 2)).getSuccess());
     witness.awaitApplyIdle();
 
     TimeoutNowResponse answer =
-        witness.handleTimeoutNow(
-            TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("leader").build());
+        witness
+            .peerRpcHandler()
+            .handleTimeoutNow(
+                TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("leader").build());
 
     assertTrue(answer.getWitness(), "the leader must be told, or it waits out a timeout");
     assertEquals(ServerRole.FOLLOWER, witness.role());
@@ -125,7 +126,7 @@ class WitnessTest {
     RaftNode witness =
         node(witnessConfig(/*threshold*/ 5, /*retain*/ 10), store, new KeyValueStateMachine());
 
-    assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
     witness.awaitApplyIdle();
 
     assertEquals(20, witness.snapshotIndex(), "everything but the last ten committed entries");
@@ -140,7 +141,7 @@ class WitnessTest {
     RaftNode witness =
         node(witnessConfig(/*threshold*/ 50, /*retain*/ 10), wal("w"), new KeyValueStateMachine());
 
-    assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
     witness.awaitApplyIdle();
     assertEquals(0, witness.snapshotIndex());
 
@@ -165,7 +166,7 @@ class WitnessTest {
       else entry.setCommand(ByteString.copyFromUtf8("SET k" + i + " " + i));
       request.addEntries(entry);
     }
-    assertTrue(witness.handleAppendEntries(request.build()).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(request.build()).getSuccess());
     witness.awaitApplyIdle();
 
     assertEquals(20, witness.snapshotIndex());
@@ -179,7 +180,7 @@ class WitnessTest {
   @Test
   void aWitnessRestartsFromItsCompactedLog() throws Exception {
     RaftNode witness = node(witnessConfig(5, 10), wal("w"), new KeyValueStateMachine());
-    assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
     witness.awaitApplyIdle();
     closeAll();
 
@@ -187,7 +188,7 @@ class WitnessTest {
 
     assertEquals(20, again.snapshotIndex());
     assertTrue(
-        again.handleAppendEntries(batch(31, 32, 30, 32)).getSuccess(),
+        again.peerRpcHandler().handleAppendEntries(batch(31, 32, 30, 32)).getSuccess(),
         "it must still know the log it kept");
   }
 
@@ -197,7 +198,7 @@ class WitnessTest {
   void aWitnessSentASnapshotKeepsTheBoundaryAndDropsTheState() throws Exception {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node(dataConfig("leader"), source, new KeyValueStateMachine());
-    assertTrue(leaderSide.handleAppendEntries(batch(1, 40, 0, 40)).getSuccess());
+    assertTrue(leaderSide.peerRpcHandler().handleAppendEntries(batch(1, 40, 0, 40)).getSuccess());
     leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
     assertTrue(source.getSnapshotMeta().dataLength > 0);
@@ -213,7 +214,7 @@ class WitnessTest {
         0, target.getSnapshotMeta().dataLength, "the state must not be stored a third time");
     assertNull(given.get("k1"));
     assertTrue(
-        witness.handleAppendEntries(batch(41, 42, 40, 42)).getSuccess(),
+        witness.peerRpcHandler().handleAppendEntries(batch(41, 42, 40, 42)).getSuccess(),
         "and replication continues from the boundary");
   }
 
@@ -222,7 +223,7 @@ class WitnessTest {
   @Test
   void aDataNodeRefusesToStartFromADirectoryAWitnessCompacted() throws Exception {
     RaftNode witness = node(witnessConfig(5, 10), wal("shared"), new KeyValueStateMachine());
-    assertTrue(witness.handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(1, 30, 0, 30)).getSuccess());
     witness.awaitApplyIdle();
     closeAll();
 
@@ -246,7 +247,7 @@ class WitnessTest {
   @Test
   void aWitnessMayTakeOverADataNodesDirectory() throws Exception {
     RaftNode data = node(dataConfig("w"), wal("shared"), new KeyValueStateMachine());
-    assertTrue(data.handleAppendEntries(batch(1, 12, 0, 12)).getSuccess());
+    assertTrue(data.peerRpcHandler().handleAppendEntries(batch(1, 12, 0, 12)).getSuccess());
     data.awaitApplyIdle();
     data.snapshotNow();
     closeAll();
@@ -254,7 +255,7 @@ class WitnessTest {
     RaftNode witness = node(witnessConfig(1_000, 1_000), wal("shared"), new KeyValueStateMachine());
 
     assertEquals(12, witness.snapshotIndex());
-    assertTrue(witness.handleAppendEntries(batch(13, 14, 12, 14)).getSuccess());
+    assertTrue(witness.peerRpcHandler().handleAppendEntries(batch(13, 14, 12, 14)).getSuccess());
     witness.awaitApplyIdle();
   }
 
@@ -287,16 +288,18 @@ class WitnessTest {
     RaftNode.SnapshotTransfer transfer = new RaftNode.SnapshotTransfer(source.getSnapshotMeta());
     for (long offset = 0; offset < transfer.totalLength; offset += chunkSize) {
       int length = (int) Math.min(chunkSize, transfer.totalLength - offset);
-      follower.handleInstallSnapshot(
-          InstallSnapshotRequest.newBuilder()
-              .setTerm(1)
-              .setLeaderId("leader")
-              .setLastIncludedIndex(transfer.lastIncludedIndex)
-              .setLastIncludedTerm(transfer.lastIncludedTerm)
-              .setOffset(offset)
-              .setData(ByteString.copyFrom(transfer.read(source, offset, length)))
-              .setDone(offset + length >= transfer.totalLength)
-              .build());
+      follower
+          .peerRpcHandler()
+          .handleInstallSnapshot(
+              InstallSnapshotRequest.newBuilder()
+                  .setTerm(1)
+                  .setLeaderId("leader")
+                  .setLastIncludedIndex(transfer.lastIncludedIndex)
+                  .setLastIncludedTerm(transfer.lastIncludedTerm)
+                  .setOffset(offset)
+                  .setData(ByteString.copyFrom(transfer.read(source, offset, length)))
+                  .setDone(offset + length >= transfer.totalLength)
+                  .build());
     }
     follower.awaitApplyIdle();
   }

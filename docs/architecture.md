@@ -60,7 +60,7 @@ counters, timers, and gauges on a configurable HTTP endpoint.
 
 Key design principles:
 
-- **RaftNode** implements `RaftRpcHandler`, making it transport-agnostic
+- **RaftNode** hands the transport its `peerRpcHandler()` (a `RaftRpcHandler`), making it transport-agnostic
 - **RaftNode** delegates role-dependent behaviour to a `RoleState` (State pattern): `FollowerState`, `CandidateState` or `LeaderState`; the leader's nextIndex/matchIndex live in a fresh `LeaderState` per term
 - All dependencies are injected (Spring IoC in production, manual wiring in tests)
 - `RaftStorage` separates durable state from the algorithm
@@ -562,7 +562,7 @@ The transport abstraction decouples RaftNode from any specific network library:
 | `RaftTransport` | Outbound peer connection (5 RPCs) |
 | `RaftTransportFactory` | Creates outbound connections from an address string |
 | `RaftTransportServer` | Inbound server that routes RPCs to `RaftRpcHandler` |
-| `RaftRpcHandler` | Handler interface (implemented by RaftNode) |
+| `RaftRpcHandler` | Handler interface (`RaftNode.peerRpcHandler()`) |
 | `RpcTimeouts` | Per-RPC timeout configuration from `.properties` |
 | `TimeoutTransport` | Decorator applying `orTimeout()` to any transport |
 | `TlsConfig` | TLS/mTLS certificate paths and settings |

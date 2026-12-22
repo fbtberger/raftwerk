@@ -85,7 +85,8 @@ class PreVoteStickinessTest {
     node.startElection();
     assertEquals(ServerRole.LEADER, node.role(), "precondition: the node should have won");
 
-    PreVoteResponse response = node.handlePreVote(preVoteFrom("n2", store.getCurrentTerm() + 1));
+    PreVoteResponse response =
+        node.peerRpcHandler().handlePreVote(preVoteFrom("n2", store.getCurrentTerm() + 1));
 
     assertFalse(response.getVoteGranted(), "a leader must not grant a pre-vote against itself");
   }
@@ -95,7 +96,8 @@ class PreVoteStickinessTest {
   void aFreshlyStartedFollowerDeniesPreVotes() {
     node.start();
 
-    PreVoteResponse response = node.handlePreVote(preVoteFrom("n2", store.getCurrentTerm() + 1));
+    PreVoteResponse response =
+        node.peerRpcHandler().handlePreVote(preVoteFrom("n2", store.getCurrentTerm() + 1));
 
     assertFalse(
         response.getVoteGranted(),
@@ -109,7 +111,8 @@ class PreVoteStickinessTest {
   @Test
   void aFollowerWithoutRecentLeaderContactStillGrants() {
     // Never started, never contacted: lastLeaderContactMs is still 0.
-    PreVoteResponse response = node.handlePreVote(preVoteFrom("n2", store.getCurrentTerm() + 1));
+    PreVoteResponse response =
+        node.peerRpcHandler().handlePreVote(preVoteFrom("n2", store.getCurrentTerm() + 1));
 
     assertTrue(
         response.getVoteGranted(),
@@ -124,13 +127,14 @@ class PreVoteStickinessTest {
             com.fbtberger.raft.proto.LogEntry.newBuilder().setTerm(5).setIndex(1).build()));
 
     PreVoteResponse response =
-        node.handlePreVote(
-            PreVoteRequest.newBuilder()
-                .setCandidateId("n2")
-                .setTerm(store.getCurrentTerm() + 1)
-                .setLastLogIndex(0)
-                .setLastLogTerm(0)
-                .build());
+        node.peerRpcHandler()
+            .handlePreVote(
+                PreVoteRequest.newBuilder()
+                    .setCandidateId("n2")
+                    .setTerm(store.getCurrentTerm() + 1)
+                    .setLastLogIndex(0)
+                    .setLastLogTerm(0)
+                    .build());
 
     assertFalse(response.getVoteGranted(), "a candidate behind our log must never be granted");
   }

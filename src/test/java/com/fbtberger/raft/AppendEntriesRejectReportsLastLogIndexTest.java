@@ -44,14 +44,16 @@ class AppendEntriesRejectReportsLastLogIndexTest {
             RaftMetrics.noop());
 
     AppendEntriesResponse r =
-        follower.handleAppendEntries(
-            AppendEntriesRequest.newBuilder()
-                .setTerm(1)
-                .setLeaderId("leader")
-                .setPrevLogIndex(730)
-                .setPrevLogTerm(1)
-                .setLeaderCommit(0)
-                .build());
+        follower
+            .peerRpcHandler()
+            .handleAppendEntries(
+                AppendEntriesRequest.newBuilder()
+                    .setTerm(1)
+                    .setLeaderId("leader")
+                    .setPrevLogIndex(730)
+                    .setPrevLogTerm(1)
+                    .setLeaderCommit(0)
+                    .build());
 
     assertFalse(r.getSuccess(), "an empty follower cannot satisfy prevLogIndex=730");
     assertEquals(0, r.getConflictLastLogIndex(), "an empty log's last index is 0");
@@ -83,18 +85,20 @@ class AppendEntriesRejectReportsLastLogIndexTest {
               .setTerm(1)
               .setCommand(ByteString.copyFromUtf8("SET k" + i + " " + i)));
     }
-    assertTrue(follower.handleAppendEntries(seed.build()).getSuccess());
+    assertTrue(follower.peerRpcHandler().handleAppendEntries(seed.build()).getSuccess());
 
     // Leader probes at index 10 (beyond our log) → reject, hint = our last index (3).
     AppendEntriesResponse r =
-        follower.handleAppendEntries(
-            AppendEntriesRequest.newBuilder()
-                .setTerm(1)
-                .setLeaderId("leader")
-                .setPrevLogIndex(10)
-                .setPrevLogTerm(1)
-                .setLeaderCommit(0)
-                .build());
+        follower
+            .peerRpcHandler()
+            .handleAppendEntries(
+                AppendEntriesRequest.newBuilder()
+                    .setTerm(1)
+                    .setLeaderId("leader")
+                    .setPrevLogIndex(10)
+                    .setPrevLogTerm(1)
+                    .setLeaderCommit(0)
+                    .build());
 
     assertFalse(r.getSuccess());
     assertEquals(3, r.getConflictLastLogIndex());

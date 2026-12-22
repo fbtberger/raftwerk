@@ -18,6 +18,7 @@ import com.fbtberger.raft.proto.RequestVoteRequest;
 import com.fbtberger.raft.proto.RequestVoteResponse;
 import com.fbtberger.raft.proto.TimeoutNowRequest;
 import com.fbtberger.raft.proto.TimeoutNowResponse;
+import com.fbtberger.raft.transport.RaftRpcHandler;
 import com.fbtberger.raft.transport.RaftTransport;
 import com.fbtberger.raft.transport.RaftTransportFactory;
 import java.io.IOException;
@@ -59,7 +60,7 @@ import org.slf4j.LoggerFactory;
  * term won. The role classes are package-private and reach into this class's package-private
  * fields; they are part of this class in all but the file.
  */
-public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandler {
+public final class RaftNode implements RaftRpcHandler {
 
   static final Logger LOG = LoggerFactory.getLogger(RaftNode.class);
 
@@ -678,7 +679,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /**
    * RequestVote receiver logic: grants at most one vote per term, and only to a candidate whose log
    * is at least as up to date as our own (§5.2, §5.4.1).
+   *
+   * @deprecated peers reach the node through {@link #peerRpcHandler()}; this method leaves the
+   *     public API of {@code RaftNode}
    */
+  @Deprecated(forRemoval = true)
   public RequestVoteResponse handleRequestVote(RequestVoteRequest request) {
     lock.lock();
     try {
@@ -792,6 +797,13 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return state.hasLeaderContact();
   }
 
+  /**
+   * Peer RPC.
+   *
+   * @deprecated peers reach the node through {@link #peerRpcHandler()}; this method leaves the
+   *     public API of {@code RaftNode}
+   */
+  @Deprecated(forRemoval = true)
   @Override
   public PreVoteResponse handlePreVote(PreVoteRequest request) {
     lock.lock();
@@ -837,7 +849,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * AppendEntries receiver logic (§5.3): rejects requests of a stale leader, makes this server a
    * follower of the sender if it is not one already, and hands the request to {@link
    * FollowerState#handleAppendEntries}.
+   *
+   * @deprecated peers reach the node through {@link #peerRpcHandler()}; this method leaves the
+   *     public API of {@code RaftNode}
    */
+  @Deprecated(forRemoval = true)
   public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
     lock.lock();
     try {
@@ -873,7 +889,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * InstallSnapshot receiver logic (§7, Figure 13): rejects a stale leader, makes this server a
    * follower of the sender if it is not one already, and hands the chunk to {@link
    * FollowerState#handleInstallSnapshot}.
+   *
+   * @deprecated peers reach the node through {@link #peerRpcHandler()}; this method leaves the
+   *     public API of {@code RaftNode}
    */
+  @Deprecated(forRemoval = true)
   public InstallSnapshotResponse handleInstallSnapshot(InstallSnapshotRequest request) {
     lock.lock();
     try {
@@ -1226,7 +1246,11 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
    * Leader side of a follower read: confirms leadership exactly as for a read of its own and hands
    * the requester the index. The requester must be a member or learner of the current
    * configuration; a heartbeat round is not owed to anyone else.
+   *
+   * @deprecated peers reach the node through {@link #peerRpcHandler()}; this method leaves the
+   *     public API of {@code RaftNode}
    */
+  @Deprecated(forRemoval = true)
   @Override
   public CompletableFuture<ReadIndexResponse> handleReadIndex(ReadIndexRequest request) {
     return readPath.handleReadIndex(request);
@@ -1304,6 +1328,13 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     }
   }
 
+  /**
+   * Peer RPC.
+   *
+   * @deprecated peers reach the node through {@link #peerRpcHandler()}; this method leaves the
+   *     public API of {@code RaftNode}
+   */
+  @Deprecated(forRemoval = true)
   @Override
   public TimeoutNowResponse handleTimeoutNow(TimeoutNowRequest request) {
     lock.lock();
@@ -1528,8 +1559,53 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     return witness;
   }
 
+  /**
+   * What the transport server calls when a peer sends this node an RPC: RequestVote, PreVote,
+   * AppendEntries, InstallSnapshot, TimeoutNow and ReadIndex. Hand it to the transport server;
+   * applications have no use for it. The node itself is no {@code RaftRpcHandler} on its client API
+   * (decision D20; until the deprecated {@code handle...} methods are removed it still is one, so
+   * that code passing the node keeps working).
+   */
+  public RaftRpcHandler peerRpcHandler() {
+    return peerRpcHandler;
+  }
+
+  @SuppressWarnings("removal") // the methods it calls are this handler's implementation
+  private final RaftRpcHandler peerRpcHandler =
+      new RaftRpcHandler() {
+        @Override
+        public RequestVoteResponse handleRequestVote(RequestVoteRequest request) {
+          return RaftNode.this.handleRequestVote(request);
+        }
+
+        @Override
+        public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
+          return RaftNode.this.handleAppendEntries(request);
+        }
+
+        @Override
+        public InstallSnapshotResponse handleInstallSnapshot(InstallSnapshotRequest request) {
+          return RaftNode.this.handleInstallSnapshot(request);
+        }
+
+        @Override
+        public PreVoteResponse handlePreVote(PreVoteRequest request) {
+          return RaftNode.this.handlePreVote(request);
+        }
+
+        @Override
+        public TimeoutNowResponse handleTimeoutNow(TimeoutNowRequest request) {
+          return RaftNode.this.handleTimeoutNow(request);
+        }
+
+        @Override
+        public CompletableFuture<ReadIndexResponse> handleReadIndex(ReadIndexRequest request) {
+          return RaftNode.this.handleReadIndex(request);
+        }
+      };
+
   /** See {@link CommandIntake#witnessRefusalLocked}. */
-  NotLeaderException witnessRefusalLocked() {
+  com.fbtberger.raft.NotLeaderException witnessRefusalLocked() {
     return commandIntake.witnessRefusalLocked();
   }
 
@@ -1552,34 +1628,96 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
     snapshotKeeper.compactWitnessLogLocked(force);
   }
 
+  // ---- the exceptions, by their old names ------------------------------------------
+  //
+  // The exceptions are top-level classes of this package. These aliases keep code that
+  // catches RaftNode.NotLeaderException & co. working, and the node throws them, so a
+  // catch of either name sees every refusal. They go once the applications use the
+  // top-level names.
+
   /**
-   * This server is the leader and will not take the request now: more are already waiting than
-   * {@code overload.max.pending.writes} / {@code .reads} allow. Nothing was appended. Unlike {@link
-   * NotLeaderException} this is not a reason to try another node -- the others are followers -- but
-   * to wait {@link #retryAfterMs} and ask again.
+   * Use {@link com.fbtberger.raft.OverloadedException}.
    *
-   * <p>Why refuse at all: a command accepted here occupies memory and log until a majority has
-   * stored it. When followers or the disk are slower than the clients, accepting everything only
-   * moves the queue into this process, where it grows until every client has timed out on a command
-   * that is still going to be applied. Refusing at the door keeps the latency of what was accepted
-   * bounded and tells the client the truth while it can still act on it.
+   * @deprecated the exception is a top-level class now
    */
-  public static final class OverloadedException extends RuntimeException {
-    /** A first guess; the client stretches it on every further refusal. */
-    public static final long RETRY_AFTER_MS = 50;
-
-    public final long retryAfterMs = RETRY_AFTER_MS;
-
+  @Deprecated(forRemoval = true)
+  public static final class OverloadedException extends com.fbtberger.raft.OverloadedException {
     public OverloadedException(String what, int waiting) {
-      super(
-          "overloaded: "
-              + waiting
-              + " "
-              + what
-              + " already waiting; retry in "
-              + RETRY_AFTER_MS
-              + " ms");
+      super(what, waiting);
     }
+  }
+
+  /**
+   * Use {@link com.fbtberger.raft.NotLeaderException}.
+   *
+   * @deprecated the exception is a top-level class now
+   */
+  @Deprecated(forRemoval = true)
+  public static final class NotLeaderException extends com.fbtberger.raft.NotLeaderException {
+    public NotLeaderException(String leaderHint) {
+      super(leaderHint);
+    }
+  }
+
+  /**
+   * Use {@link com.fbtberger.raft.StaleClientRequestException}.
+   *
+   * @deprecated the exception is a top-level class now
+   */
+  @Deprecated(forRemoval = true)
+  public static final class StaleClientRequestException
+      extends com.fbtberger.raft.StaleClientRequestException {
+    public StaleClientRequestException(String clientId, long sequence) {
+      super(clientId, sequence);
+    }
+  }
+
+  /**
+   * Use {@link com.fbtberger.raft.FollowerReadException}.
+   *
+   * @deprecated the exception is a top-level class now
+   */
+  @Deprecated(forRemoval = true)
+  public static final class FollowerReadException extends com.fbtberger.raft.FollowerReadException {
+    public FollowerReadException(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * Use {@link com.fbtberger.raft.ConfigurationChangeException}.
+   *
+   * @deprecated the exception is a top-level class now
+   */
+  @Deprecated(forRemoval = true)
+  public static final class ConfigurationChangeException
+      extends com.fbtberger.raft.ConfigurationChangeException {
+    public ConfigurationChangeException(String message) {
+      super(message);
+    }
+  }
+
+  /** The refusal of a server that is not the leader; see the aliases above for the type. */
+  static com.fbtberger.raft.NotLeaderException notLeader(String leaderHint) {
+    return new NotLeaderException(leaderHint);
+  }
+
+  static com.fbtberger.raft.OverloadedException overloaded(String what, int waiting) {
+    return new OverloadedException(what, waiting);
+  }
+
+  static com.fbtberger.raft.StaleClientRequestException staleClientRequest(
+      String clientId, long sequence) {
+    return new StaleClientRequestException(clientId, sequence);
+  }
+
+  static com.fbtberger.raft.FollowerReadException followerReadFailed(String message) {
+    return new FollowerReadException(message);
+  }
+
+  static com.fbtberger.raft.ConfigurationChangeException configurationChangeRefused(
+      String message) {
+    return new ConfigurationChangeException(message);
   }
 
   /** See {@link CommandIntake#overloadedWithWritesLocked}. */
@@ -1590,49 +1728,6 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   /** See {@link ReadPath#pendingReadCount}. */
   int pendingReadCount() {
     return readPath.pendingReadCount();
-  }
-
-  public static final class NotLeaderException extends RuntimeException {
-    public final String leaderHint;
-
-    public NotLeaderException(String leaderHint) {
-      super("not the leader" + (leaderHint != null ? "; try " + leaderHint : ""));
-      this.leaderHint = leaderHint;
-    }
-  }
-
-  /**
-   * Thrown by the configuration-change entry points ({@link #addServer}, {@link #removeServer},
-   * {@link #addLearner}, {@link #removeLearner}, {@link #promoteLearner}, {@link
-   * #setConfiguration}) for requests that are invalid regardless of who the leader is.
-   */
-  /**
-   * A tagged command at or below what its client already acknowledged. The client said it has that
-   * answer, so the result is no longer held -- and applying the command again is the one thing a
-   * session exists to prevent. Only a client that reuses a sequence number sees this.
-   */
-  public static final class StaleClientRequestException extends RuntimeException {
-    public StaleClientRequestException(String clientId, long sequence) {
-      super(
-          "sequence "
-              + sequence
-              + " of client "
-              + clientId
-              + " was already acknowledged; its result is no longer held");
-    }
-  }
-
-  /** A follower read this server could not serve in time; another node can. */
-  public static final class FollowerReadException extends RuntimeException {
-    public FollowerReadException(String message) {
-      super(message);
-    }
-  }
-
-  public static final class ConfigurationChangeException extends RuntimeException {
-    public ConfigurationChangeException(String message) {
-      super(message);
-    }
   }
 
   // ------------------------------------------------------------------

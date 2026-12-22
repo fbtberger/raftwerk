@@ -78,11 +78,10 @@ final class Membership {
     try {
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
+        return node.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       if (node.currentConfiguration.containsKey(id)) {
-        return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is already a member"));
+        return node.failedFuture(RaftNode.configurationChangeRefused(id + " is already a member"));
       }
       CompletableFuture<byte[]> rejected = rejectIfConfigurationChangePending();
       if (rejected != null) {
@@ -109,15 +108,15 @@ final class Membership {
     try {
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
+        return node.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       if (!node.currentConfiguration.containsKey(id)) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is not a current member"));
+            RaftNode.configurationChangeRefused(id + " is not a current member"));
       }
       if (node.currentConfiguration.size() <= 1) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(
+            RaftNode.configurationChangeRefused(
                 "refusing to remove the last member of the cluster"));
       }
       CompletableFuture<byte[]> rejected = rejectIfConfigurationChangePending();
@@ -140,15 +139,14 @@ final class Membership {
     try {
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
+        return node.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       if (node.currentConfiguration.containsKey(id)) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is already a voting member"));
+            RaftNode.configurationChangeRefused(id + " is already a voting member"));
       }
       if (node.currentLearners.containsKey(id)) {
-        return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is already a learner"));
+        return node.failedFuture(RaftNode.configurationChangeRefused(id + " is already a learner"));
       }
       CompletableFuture<byte[]> rejected = rejectIfConfigurationChangePending();
       if (rejected != null) {
@@ -171,11 +169,11 @@ final class Membership {
     try {
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
+        return node.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       if (!node.currentLearners.containsKey(id)) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is not a current learner"));
+            RaftNode.configurationChangeRefused(id + " is not a current learner"));
       }
       CompletableFuture<byte[]> rejected = rejectIfConfigurationChangePending();
       if (rejected != null) {
@@ -198,15 +196,14 @@ final class Membership {
     try {
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
+        return node.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       if (node.currentConfiguration.containsKey(id)) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is already a voting member"));
+            RaftNode.configurationChangeRefused(id + " is already a voting member"));
       }
       if (!node.currentLearners.containsKey(id)) {
-        return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(id + " is not a learner"));
+        return node.failedFuture(RaftNode.configurationChangeRefused(id + " is not a learner"));
       }
       CompletableFuture<byte[]> rejected = rejectIfConfigurationChangePending();
       if (rejected != null) {
@@ -216,7 +213,7 @@ final class Membership {
       long target = node.commitIndex.get();
       if (match < target) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException(
+            RaftNode.configurationChangeRefused(
                 "learner "
                     + id
                     + " has not caught up yet (matchIndex "
@@ -250,11 +247,11 @@ final class Membership {
     try {
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
+        return node.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       if (newMembers.isEmpty()) {
         return node.failedFuture(
-            new RaftNode.ConfigurationChangeException("new configuration must not be empty"));
+            RaftNode.configurationChangeRefused("new configuration must not be empty"));
       }
       CompletableFuture<byte[]> rejected = rejectIfConfigurationChangePending();
       if (rejected != null) {
@@ -288,12 +285,12 @@ final class Membership {
     // committed configuration. The no-op serves this purpose.
     if (node.commitIndex.get() < node.state.noOpIndex()) {
       return node.failedFuture(
-          new RaftNode.ConfigurationChangeException(
+          RaftNode.configurationChangeRefused(
               "leader has not yet committed an entry in its current term; retry shortly"));
     }
     if (node.currentConfigurationIndex > node.commitIndex.get()) {
       return node.failedFuture(
-          new RaftNode.ConfigurationChangeException(
+          RaftNode.configurationChangeRefused(
               "a previous configuration change has not committed yet; retry once it has"));
     }
     return null;

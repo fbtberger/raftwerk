@@ -57,7 +57,7 @@ class StreamingSnapshotTest {
     StreamOnlyStateMachine sm = new StreamOnlyStateMachine();
     RaftNode node = node("a", wal("a"), sm, /*threshold*/ 5);
 
-    assertTrue(node.handleAppendEntries(batch(1, 8, 0, 8)).getSuccess());
+    assertTrue(node.peerRpcHandler().handleAppendEntries(batch(1, 8, 0, 8)).getSuccess());
     node.awaitApplyIdle();
     await().atMost(5, TimeUnit.SECONDS).until(() -> node.snapshotIndex() == 8);
 
@@ -77,7 +77,7 @@ class StreamingSnapshotTest {
     RaftStorage store = wal("a");
     RaftNode node = node("a", store, sm, /*threshold*/ 1_000);
 
-    assertTrue(node.handleAppendEntries(batch(1, 3, 0, 3)).getSuccess());
+    assertTrue(node.peerRpcHandler().handleAppendEntries(batch(1, 3, 0, 3)).getSuccess());
     node.awaitApplyIdle();
     node.snapshotNow();
 
@@ -93,7 +93,8 @@ class StreamingSnapshotTest {
   void aSnapshotTravelsFromOneBackendToAnotherInSmallChunks() throws Exception {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node("leader", source, new StreamOnlyStateMachine(), 1_000);
-    assertTrue(leaderSide.handleAppendEntries(taggedBatch(1, 40, 0, 40)).getSuccess());
+    assertTrue(
+        leaderSide.peerRpcHandler().handleAppendEntries(taggedBatch(1, 40, 0, 40)).getSuccess());
     leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
     assertEquals(1, leaderSide.clientSessionCount());
@@ -120,7 +121,7 @@ class StreamingSnapshotTest {
   void aTransferThatBreaksOffLeavesNothingBehindAndTheNextOneStartsClean() throws Exception {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node("leader", source, new StreamOnlyStateMachine(), 1_000);
-    assertTrue(leaderSide.handleAppendEntries(batch(1, 40, 0, 40)).getSuccess());
+    assertTrue(leaderSide.peerRpcHandler().handleAppendEntries(batch(1, 40, 0, 40)).getSuccess());
     leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
 
@@ -132,11 +133,11 @@ class StreamingSnapshotTest {
     // Half of it arrives, then a chunk from somewhere further on: the leader lost its
     // place, or the connection lost a chunk.
     RaftNode.SnapshotTransfer transfer = new RaftNode.SnapshotTransfer(source.getSnapshotMeta());
-    follower.handleInstallSnapshot(chunk(transfer, source, 0, 64));
+    follower.peerRpcHandler().handleInstallSnapshot(chunk(transfer, source, 0, 64));
     follower.awaitApplyIdle();
-    follower.handleInstallSnapshot(chunk(transfer, source, 64, 64));
+    follower.peerRpcHandler().handleInstallSnapshot(chunk(transfer, source, 64, 64));
     follower.awaitApplyIdle();
-    follower.handleInstallSnapshot(chunk(transfer, source, 400, 64));
+    follower.peerRpcHandler().handleInstallSnapshot(chunk(transfer, source, 400, 64));
     follower.awaitApplyIdle();
 
     assertEquals(0, follower.snapshotIndex(), "half a snapshot is no snapshot");
@@ -154,7 +155,7 @@ class StreamingSnapshotTest {
   void aFollowerRestartedAfterReceivingASnapshotRestoresItFromItsOwnFile() throws Exception {
     RaftStorage source = wal("leader");
     RaftNode leaderSide = node("leader", source, new StreamOnlyStateMachine(), 1_000);
-    assertTrue(leaderSide.handleAppendEntries(batch(1, 12, 0, 12)).getSuccess());
+    assertTrue(leaderSide.peerRpcHandler().handleAppendEntries(batch(1, 12, 0, 12)).getSuccess());
     leaderSide.awaitApplyIdle();
     leaderSide.snapshotNow();
 
@@ -185,7 +186,7 @@ class StreamingSnapshotTest {
     RaftNode.SnapshotTransfer transfer = new RaftNode.SnapshotTransfer(source.getSnapshotMeta());
     int chunks = 0;
     for (long offset = 0; offset < transfer.totalLength; offset += chunkSize) {
-      follower.handleInstallSnapshot(chunk(transfer, source, offset, chunkSize));
+      follower.peerRpcHandler().handleInstallSnapshot(chunk(transfer, source, offset, chunkSize));
       follower.awaitApplyIdle();
       chunks++;
     }

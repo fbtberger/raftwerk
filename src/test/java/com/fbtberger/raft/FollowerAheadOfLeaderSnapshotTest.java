@@ -69,20 +69,23 @@ class FollowerAheadOfLeaderSnapshotTest {
     KeyValueStateMachine state = followerWithSnapshotThrough(10);
 
     // The leader's snapshot ends one entry earlier. It is acknowledged and not installed.
-    follower.handleInstallSnapshot(
-        InstallSnapshotRequest.newBuilder()
-            .setTerm(1)
-            .setLeaderId("leader")
-            .setLastIncludedIndex(9)
-            .setLastIncludedTerm(1)
-            .setOffset(0)
-            .setData(ByteString.EMPTY)
-            .setDone(true)
-            .build());
+    follower
+        .peerRpcHandler()
+        .handleInstallSnapshot(
+            InstallSnapshotRequest.newBuilder()
+                .setTerm(1)
+                .setLeaderId("leader")
+                .setLastIncludedIndex(9)
+                .setLastIncludedTerm(1)
+                .setOffset(0)
+                .setData(ByteString.EMPTY)
+                .setDone(true)
+                .build());
     assertEquals(10, follower.snapshotIndex(), "the older snapshot must not replace the newer one");
 
     // So the leader continues after ITS snapshot: prevLogIndex 9, inside ours.
-    AppendEntriesResponse response = follower.handleAppendEntries(batch(10, 12, 9, 12));
+    AppendEntriesResponse response =
+        follower.peerRpcHandler().handleAppendEntries(batch(10, 12, 9, 12));
     follower.awaitApplyIdle();
 
     assertTrue(
@@ -99,7 +102,8 @@ class FollowerAheadOfLeaderSnapshotTest {
       throws Exception {
     followerWithSnapshotThrough(10);
 
-    AppendEntriesResponse response = follower.handleAppendEntries(batch(1, 0, 4, 10));
+    AppendEntriesResponse response =
+        follower.peerRpcHandler().handleAppendEntries(batch(1, 0, 4, 10));
     follower.awaitApplyIdle();
 
     assertTrue(response.getSuccess());
@@ -113,7 +117,8 @@ class FollowerAheadOfLeaderSnapshotTest {
     KeyValueStateMachine state = followerWithSnapshotThrough(10);
 
     // Entries 4..10 are inside the snapshot and skipped; 11..13 are new.
-    AppendEntriesResponse response = follower.handleAppendEntries(batch(4, 13, 3, 13));
+    AppendEntriesResponse response =
+        follower.peerRpcHandler().handleAppendEntries(batch(4, 13, 3, 13));
     follower.awaitApplyIdle();
 
     assertTrue(response.getSuccess());
@@ -124,14 +129,20 @@ class FollowerAheadOfLeaderSnapshotTest {
   @Test
   void theTermIsStillComparedAtTheSnapshotBoundaryAndAfterIt() throws Exception {
     followerWithSnapshotThrough(10);
-    assertTrue(follower.handleAppendEntries(batch(11, 12, 10, 10)).getSuccess());
+    assertTrue(follower.peerRpcHandler().handleAppendEntries(batch(11, 12, 10, 10)).getSuccess());
     follower.awaitApplyIdle();
 
-    assertFalse(follower.handleAppendEntries(wrongTermAt(10)).getSuccess(), "at the boundary");
+    assertFalse(
+        follower.peerRpcHandler().handleAppendEntries(wrongTermAt(10)).getSuccess(),
+        "at the boundary");
     follower.awaitApplyIdle();
-    assertFalse(follower.handleAppendEntries(wrongTermAt(12)).getSuccess(), "in the log after it");
+    assertFalse(
+        follower.peerRpcHandler().handleAppendEntries(wrongTermAt(12)).getSuccess(),
+        "in the log after it");
     follower.awaitApplyIdle();
-    assertFalse(follower.handleAppendEntries(wrongTermAt(13)).getSuccess(), "beyond the log");
+    assertFalse(
+        follower.peerRpcHandler().handleAppendEntries(wrongTermAt(13)).getSuccess(),
+        "beyond the log");
     follower.awaitApplyIdle();
   }
 
@@ -149,7 +160,8 @@ class FollowerAheadOfLeaderSnapshotTest {
     KeyValueStateMachine state = new KeyValueStateMachine();
     store = new WalStorage(tempDir.resolve("follower").toFile());
     follower = new RaftNode(config(), store, state, addr -> null, RaftMetrics.noop());
-    assertTrue(follower.handleAppendEntries(batch(1, index, 0, index)).getSuccess());
+    assertTrue(
+        follower.peerRpcHandler().handleAppendEntries(batch(1, index, 0, index)).getSuccess());
     follower.awaitApplyIdle();
     follower.snapshotNow();
     assertEquals(index, follower.snapshotIndex());

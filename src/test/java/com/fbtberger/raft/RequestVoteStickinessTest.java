@@ -82,7 +82,8 @@ class RequestVoteStickinessTest {
   void aVoterWithRecentLeaderContactDeniesTheVote() {
     node.start(); // seeds lastLeaderContactMs -- we "just heard" from a leader
 
-    RequestVoteResponse response = node.handleRequestVote(voteRequestFrom("n2", 5, false));
+    RequestVoteResponse response =
+        node.peerRpcHandler().handleRequestVote(voteRequestFrom("n2", 5, false));
 
     assertFalse(response.getVoteGranted(), "stickiness must protect the incumbent");
   }
@@ -96,7 +97,8 @@ class RequestVoteStickinessTest {
     node.start();
     long termBefore = store.getCurrentTerm();
 
-    RequestVoteResponse response = node.handleRequestVote(voteRequestFrom("n2", 99, false));
+    RequestVoteResponse response =
+        node.peerRpcHandler().handleRequestVote(voteRequestFrom("n2", 99, false));
 
     assertEquals(
         termBefore,
@@ -110,7 +112,8 @@ class RequestVoteStickinessTest {
   void aLeadershipTransferBypassesStickiness() {
     node.start();
 
-    RequestVoteResponse response = node.handleRequestVote(voteRequestFrom("n2", 5, true));
+    RequestVoteResponse response =
+        node.peerRpcHandler().handleRequestVote(voteRequestFrom("n2", 5, true));
 
     assertTrue(
         response.getVoteGranted(),
@@ -124,7 +127,8 @@ class RequestVoteStickinessTest {
   @Test
   void aVoterWithoutRecentLeaderContactStillGrants() {
     // Never started, never contacted: lastLeaderContactMs is still 0.
-    RequestVoteResponse response = node.handleRequestVote(voteRequestFrom("n2", 5, false));
+    RequestVoteResponse response =
+        node.peerRpcHandler().handleRequestVote(voteRequestFrom("n2", 5, false));
 
     assertTrue(
         response.getVoteGranted(),
@@ -138,7 +142,7 @@ class RequestVoteStickinessTest {
    */
   @Test
   void timeoutNowProducesRequestVotesMarkedAsTransfer() {
-    node.handleTimeoutNow(TimeoutNowRequest.newBuilder().build());
+    node.peerRpcHandler().handleTimeoutNow(TimeoutNowRequest.newBuilder().build());
 
     assertFalse(peers.voteRequests().isEmpty(), "precondition: an election was started");
     assertTrue(
@@ -154,10 +158,11 @@ class RequestVoteStickinessTest {
    */
   @Test
   void aTimeoutNowFromANodeThatIsNotTheLeaderIsIgnored() {
-    node.handleAppendEntries(heartbeatFrom("n2"));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2"));
     long termBefore = store.getCurrentTerm();
 
-    node.handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("n3").build());
+    node.peerRpcHandler()
+        .handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("n3").build());
 
     assertTrue(peers.voteRequests().isEmpty(), "a non-leader provoked an election");
     assertEquals(termBefore, store.getCurrentTerm());
@@ -166,7 +171,8 @@ class RequestVoteStickinessTest {
   /** With no leader known at all there is nobody entitled to hand over. */
   @Test
   void aTimeoutNowFromANamedNodeIsIgnoredWhenNoLeaderIsKnown() {
-    node.handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("n3").build());
+    node.peerRpcHandler()
+        .handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("n3").build());
 
     assertTrue(peers.voteRequests().isEmpty(), "an unknown node provoked an election");
   }
@@ -174,9 +180,10 @@ class RequestVoteStickinessTest {
   /** The control: the check must not break the transfer it guards. */
   @Test
   void aTimeoutNowFromTheLeaderStartsTheElection() {
-    node.handleAppendEntries(heartbeatFrom("n2"));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2"));
 
-    node.handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("n2").build());
+    node.peerRpcHandler()
+        .handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("n2").build());
 
     assertFalse(peers.voteRequests().isEmpty(), "the leader's TimeoutNow was ignored");
     assertTrue(peers.voteRequests().stream().allMatch(RequestVoteRequest::getLeadershipTransfer));

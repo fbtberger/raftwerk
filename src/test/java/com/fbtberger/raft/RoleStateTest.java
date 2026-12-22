@@ -115,7 +115,7 @@ class RoleStateTest {
     node.startElection();
     RoleState candidate = node.state;
     // The leader of the same term shows up before the votes do.
-    node.handleAppendEntries(heartbeatFrom("n2", 1));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2", 1));
     assertInstanceOf(FollowerState.class, node.state);
 
     peers.grantAll();
@@ -130,7 +130,7 @@ class RoleStateTest {
     LeaderState first = winElection();
     long firstTerm = store.getCurrentTerm();
 
-    node.handleAppendEntries(heartbeatFrom("n2", firstTerm + 1));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2", firstTerm + 1));
     assertInstanceOf(FollowerState.class, node.state);
     assertFalse(first.isCurrent());
     assertFalse(first.leads(firstTerm), "callbacks of the old term must find it over");
@@ -146,8 +146,8 @@ class RoleStateTest {
   void aFollowerThatOnlyLearnsAHigherTermStaysTheSameObject() {
     RoleState follower = node.state;
 
-    node.handleAppendEntries(heartbeatFrom("n2", 5));
-    node.handleAppendEntries(heartbeatFrom("n3", 6));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2", 5));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n3", 6));
 
     assertSame(follower, node.state);
     assertEquals(6, store.getCurrentTerm());
@@ -161,17 +161,17 @@ class RoleStateTest {
     assertFalse(read.isDone(), "no peer has confirmed the leadership yet");
     assertEquals(1, node.state.pendingReadCount());
 
-    node.handleAppendEntries(heartbeatFrom("n2", store.getCurrentTerm() + 1));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2", store.getCurrentTerm() + 1));
 
     ExecutionException failure =
         assertThrows(ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
-    assertInstanceOf(RaftNode.NotLeaderException.class, failure.getCause());
+    assertInstanceOf(NotLeaderException.class, failure.getCause());
     assertEquals(0, node.state.pendingReadCount());
   }
 
   @Test
   void leaderOnlyCallsAreRefusedByEveryOtherRoleWithTheLeaderHint() {
-    node.handleAppendEntries(heartbeatFrom("n2", 3));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2", 3));
 
     assertRefusedWithHint("n2", node.submitCommand("x".getBytes()));
     assertRefusedWithHint("n2", node.readIndex());
@@ -195,8 +195,7 @@ class RoleStateTest {
   private static void assertRefusedWithHint(String hint, CompletableFuture<?> call) {
     ExecutionException failure =
         assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
-    RaftNode.NotLeaderException notLeader =
-        assertInstanceOf(RaftNode.NotLeaderException.class, failure.getCause());
+    NotLeaderException notLeader = assertInstanceOf(NotLeaderException.class, failure.getCause());
     assertEquals(hint, notLeader.leaderHint);
   }
 

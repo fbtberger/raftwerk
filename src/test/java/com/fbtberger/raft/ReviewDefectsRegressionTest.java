@@ -88,7 +88,7 @@ class ReviewDefectsRegressionTest {
             .setPrevLogTerm(0)
             .setLeaderCommit(10);
     for (int i = 1; i <= 10; i++) seed.addEntries(set(i, 1, "k" + i));
-    assertTrue(f.handleAppendEntries(seed.build()).getSuccess());
+    assertTrue(f.peerRpcHandler().handleAppendEntries(seed.build()).getSuccess());
     f.awaitApplyIdle();
     assertEquals(10, f.appliedIndex());
     String before = get(sm, "k10");
@@ -96,16 +96,17 @@ class ReviewDefectsRegressionTest {
     KeyValueStateMachine at5 = new KeyValueStateMachine();
     for (int i = 1; i <= 5; i++) at5.apply(("SET k" + i + " v").getBytes(StandardCharsets.UTF_8));
     byte[] packed = RaftNode.packSnapshotData(at5.takeSnapshot(), new byte[0]);
-    f.handleInstallSnapshot(
-        InstallSnapshotRequest.newBuilder()
-            .setTerm(1)
-            .setLeaderId("a")
-            .setLastIncludedIndex(5)
-            .setLastIncludedTerm(1)
-            .setOffset(0)
-            .setData(ByteString.copyFrom(packed))
-            .setDone(true)
-            .build());
+    f.peerRpcHandler()
+        .handleInstallSnapshot(
+            InstallSnapshotRequest.newBuilder()
+                .setTerm(1)
+                .setLeaderId("a")
+                .setLastIncludedIndex(5)
+                .setLastIncludedTerm(1)
+                .setOffset(0)
+                .setData(ByteString.copyFrom(packed))
+                .setDone(true)
+                .build());
 
     assertEquals(10, f.appliedIndex());
     assertEquals(
@@ -131,7 +132,7 @@ class ReviewDefectsRegressionTest {
             .setPrevLogTerm(0)
             .setLeaderCommit(10);
     for (int i = 1; i <= 10; i++) seed.addEntries(set(i, 1, "k" + i));
-    f.handleAppendEntries(seed.build());
+    f.peerRpcHandler().handleAppendEntries(seed.build());
     f.awaitApplyIdle();
     assertEquals(10, f.commitIndex());
 
@@ -143,7 +144,7 @@ class ReviewDefectsRegressionTest {
             .setPrevLogTerm(0)
             .setLeaderCommit(20);
     for (int i = 1; i <= 3; i++) resend.addEntries(set(i, 1, "k" + i));
-    f.handleAppendEntries(resend.build());
+    f.peerRpcHandler().handleAppendEntries(resend.build());
     f.awaitApplyIdle();
     assertEquals(10, f.commitIndex(), "commitIndex went backwards");
   }
@@ -178,7 +179,7 @@ class ReviewDefectsRegressionTest {
             .setPrevLogTerm(0)
             .setLeaderCommit(lostIndex);
     for (long i = 1; i <= lostIndex; i++) other.addEntries(set(i, term + 1, "theirs" + i));
-    assertTrue(n.handleAppendEntries(other.build()).getSuccess());
+    assertTrue(n.peerRpcHandler().handleAppendEntries(other.build()).getSuccess());
     n.awaitApplyIdle();
 
     boolean completedNormally;
@@ -287,7 +288,7 @@ class ReviewDefectsRegressionTest {
             .setPrevLogTerm(0)
             .setLeaderCommit(2);
     for (int i = 1; i <= 8; i++) seed.addEntries(set(i, 1, "k" + i));
-    assertTrue(f.handleAppendEntries(seed.build()).getSuccess());
+    assertTrue(f.peerRpcHandler().handleAppendEntries(seed.build()).getSuccess());
     f.awaitApplyIdle();
 
     // Leader: 1..2 term 1 (shared), 3 term 2.
@@ -393,23 +394,23 @@ class ReviewDefectsRegressionTest {
     }
 
     public CompletableFuture<RequestVoteResponse> requestVote(RequestVoteRequest r) {
-      return CompletableFuture.supplyAsync(() -> target.handleRequestVote(r));
+      return CompletableFuture.supplyAsync(() -> target.peerRpcHandler().handleRequestVote(r));
     }
 
     public CompletableFuture<PreVoteResponse> preVote(PreVoteRequest r) {
-      return CompletableFuture.supplyAsync(() -> target.handlePreVote(r));
+      return CompletableFuture.supplyAsync(() -> target.peerRpcHandler().handlePreVote(r));
     }
 
     public CompletableFuture<AppendEntriesResponse> appendEntries(AppendEntriesRequest r) {
-      return CompletableFuture.supplyAsync(() -> target.handleAppendEntries(r));
+      return CompletableFuture.supplyAsync(() -> target.peerRpcHandler().handleAppendEntries(r));
     }
 
     public CompletableFuture<InstallSnapshotResponse> installSnapshot(InstallSnapshotRequest r) {
-      return CompletableFuture.supplyAsync(() -> target.handleInstallSnapshot(r));
+      return CompletableFuture.supplyAsync(() -> target.peerRpcHandler().handleInstallSnapshot(r));
     }
 
     public CompletableFuture<TimeoutNowResponse> timeoutNow(TimeoutNowRequest r) {
-      return CompletableFuture.supplyAsync(() -> target.handleTimeoutNow(r));
+      return CompletableFuture.supplyAsync(() -> target.peerRpcHandler().handleTimeoutNow(r));
     }
 
     public void close() {}

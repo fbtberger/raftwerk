@@ -204,7 +204,7 @@ class StateMachineCatalogTest {
     // Appended by a leader that had not yet applied the retirement: stays in the log, changes
     // nothing.
     batch.addEntries(named(4, ALICE, utf8("dinner")));
-    AppendEntriesResponse response = node.handleAppendEntries(batch.build());
+    AppendEntriesResponse response = node.peerRpcHandler().handleAppendEntries(batch.build());
     node.awaitApplyIdle();
 
     assertTrue(response.getSuccess());

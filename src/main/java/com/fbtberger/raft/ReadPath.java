@@ -42,8 +42,7 @@ final class ReadPath {
       }
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return CompletableFuture.failedFuture(
-            new RaftNode.NotLeaderException(node.currentLeaderId));
+        return CompletableFuture.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       return leader.readIndex();
     } finally {
@@ -87,8 +86,7 @@ final class ReadPath {
       }
       LeaderState leader = node.state.asLeader();
       if (leader == null) {
-        return CompletableFuture.failedFuture(
-            new RaftNode.NotLeaderException(node.currentLeaderId));
+        return CompletableFuture.failedFuture(RaftNode.notLeader(node.currentLeaderId));
       }
       CompletableFuture<Void> served = leader.leaseReadOrNull();
       if (served != null) {
@@ -153,7 +151,7 @@ final class ReadPath {
       node.lock.unlock();
     }
     if (toLeader == null) {
-      return CompletableFuture.failedFuture(new RaftNode.NotLeaderException(leaderId));
+      return CompletableFuture.failedFuture(RaftNode.notLeader(leaderId));
     }
     // Sent without the lock: the answer arrives on a transport thread, and the leader
     // will be sending this server a heartbeat in the meantime that needs the lock.
@@ -163,7 +161,7 @@ final class ReadPath {
             response -> {
               if (!response.getSuccess()) {
                 String hint = response.getLeaderHint().isEmpty() ? null : response.getLeaderHint();
-                return CompletableFuture.<Long>failedFuture(new RaftNode.NotLeaderException(hint));
+                return CompletableFuture.<Long>failedFuture(RaftNode.notLeader(hint));
               }
               long index = response.getReadIndex();
               long deadline =
@@ -216,7 +214,7 @@ final class ReadPath {
               () -> {
                 node.lastApplied.forget(targetIndex, reached);
                 done.completeExceptionally(
-                    new RaftNode.FollowerReadException(
+                    RaftNode.followerReadFailed(
                         "this server has applied "
                             + node.lastApplied.get()
                             + " and the read needs "
@@ -227,8 +225,7 @@ final class ReadPath {
               TimeUnit.NANOSECONDS);
       done.whenComplete((ignored, failure) -> timeout.cancel(false));
     } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
-      done.completeExceptionally(
-          new RaftNode.FollowerReadException("this server is shutting down"));
+      done.completeExceptionally(RaftNode.followerReadFailed("this server is shutting down"));
     }
     return done;
   }

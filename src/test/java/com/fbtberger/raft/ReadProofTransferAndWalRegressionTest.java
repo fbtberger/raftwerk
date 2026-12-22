@@ -116,7 +116,8 @@ class ReadProofTransferAndWalRegressionTest {
             addr -> new Peer(),
             RaftMetrics.noop());
     TimeoutNowResponse answer =
-        node.handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("a").build());
+        node.peerRpcHandler()
+            .handleTimeoutNow(TimeoutNowRequest.newBuilder().setTerm(1).setLeaderId("a").build());
     assertTrue(answer.getDeclined());
     assertEquals(ServerRole.FOLLOWER, node.role());
   }

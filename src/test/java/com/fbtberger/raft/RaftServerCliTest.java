@@ -153,7 +153,7 @@ class RaftServerCliTest {
   @Test
   @DisplayName("A refusal from a follower names where to go instead")
   void describeNotLeaderWithHint() {
-    String s = RaftServer.describe(new RaftNode.NotLeaderException("n2"));
+    String s = RaftServer.describe(new NotLeaderException("n2"));
 
     assertTrue(s.contains("not leader"), s);
     assertTrue(s.contains("n2"), s);
@@ -166,7 +166,7 @@ class RaftServerCliTest {
   @Test
   @DisplayName("A refusal with no known leader says that, not null")
   void describeNotLeaderWithoutHint() {
-    String s = RaftServer.describe(new RaftNode.NotLeaderException(null));
+    String s = RaftServer.describe(new NotLeaderException(null));
 
     assertFalse(s.contains("null"), s);
     assertTrue(s.contains("retry"), s);
