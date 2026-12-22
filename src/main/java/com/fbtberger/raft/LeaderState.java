@@ -480,18 +480,7 @@ final class LeaderState extends RoleState {
                   peerInflight.merge(peerId, -1, Integer::sum);
                   long confirmed = matchIndex.getOrDefault(peerId, 0L);
                   nextIndex.put(peerId, Math.max(1, confirmed + 1));
-                  // After enough consecutive transport failures, the cached channel is
-                  // presumed stuck (peer recreated, connection dead but not self-healing).
-                  // Discard it and build a fresh one — a new channel re-resolves DNS and
-                  // reconnects, which is what actually un-sticks a peer left at a stale index.
-                  int fails = node.peerConsecutiveFailures.merge(peerId, 1, Integer::sum);
-                  if (fails >= RaftNode.MAX_CONSECUTIVE_FAILURES_BEFORE_REBUILD
-                      && System.currentTimeMillis()
-                              - node.peerLastRebuildMs.getOrDefault(peerId, 0L)
-                          >= RaftNode.REBUILD_COOLDOWN_MS) {
-                    node.peerLastRebuildMs.put(peerId, System.currentTimeMillis());
-                    node.rebuildTransportLocked(peerId);
-                  }
+                  countTransportFailureLocked(peerId);
                 } finally {
                   node.lock.unlock();
                 }
@@ -507,12 +496,33 @@ final class LeaderState extends RoleState {
                         + "): "
                         + t);
               } else {
-                node.peerConsecutiveFailures.put(peerId, 0); // the transport is healthy again
-                node.peerLastRebuildMs.remove(peerId);
+                transportAnswered(peerId);
                 handleAppendEntriesResponse(
                     peerId, currentTerm, prevLogIndex, lastSentIndex, sentAtMs, sequence, response);
               }
             });
+  }
+
+  /**
+   * After enough consecutive transport failures, the cached channel is presumed stuck (peer
+   * recreated, connection dead but not self-healing). Discard it and build a fresh one: a new
+   * channel re-resolves DNS and connects at once, while the old one waits up to two minutes between
+   * its attempts. Counts every RPC that carries the log to the peer, entries and snapshot chunks
+   * alike. Caller must hold the lock.
+   */
+  private void countTransportFailureLocked(String peerId) {
+    int fails = node.peerConsecutiveFailures.merge(peerId, 1, Integer::sum);
+    if (fails >= RaftNode.MAX_CONSECUTIVE_FAILURES_BEFORE_REBUILD
+        && System.currentTimeMillis() - node.peerLastRebuildMs.getOrDefault(peerId, 0L)
+            >= RaftNode.REBUILD_COOLDOWN_MS) {
+      node.peerLastRebuildMs.put(peerId, System.currentTimeMillis());
+      node.rebuildTransportLocked(peerId);
+    }
+  }
+
+  private void transportAnswered(String peerId) {
+    node.peerConsecutiveFailures.put(peerId, 0);
+    node.peerLastRebuildMs.remove(peerId);
   }
 
   /**
@@ -606,10 +616,22 @@ final class LeaderState extends RoleState {
                 node.lock.lock();
                 try {
                   transferRef.inFlight = false;
+                  countTransportFailureLocked(peerId);
                 } finally {
                   node.lock.unlock();
                 }
+                node.metrics.replicationFailure();
+                node.peerLastFailure.put(peerId, String.valueOf(t));
+                node.logThrottled(
+                    peerId,
+                    "InstallSnapshot fehlgeschlagen (lastIncludedIndex="
+                        + transferRef.lastIncludedIndex
+                        + ", offset="
+                        + offset
+                        + "): "
+                        + t);
               } else {
+                transportAnswered(peerId);
                 handleSnapshotChunkResponse(
                     peerId, currentTerm, transferRef, newOffset, done, response);
               }

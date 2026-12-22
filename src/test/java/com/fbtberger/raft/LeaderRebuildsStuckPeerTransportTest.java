@@ -95,12 +95,45 @@ class LeaderRebuildsStuckPeerTransportTest {
     await().atMost(5, TimeUnit.SECONDS).until(() -> factory.healthyTransportReceivedAppend("n3"));
   }
 
+  /**
+   * The same for a peer that needs the snapshot: once the entries it lacks are compacted away, the
+   * leader sends it no AppendEntries any more, so failed snapshot chunks have to count too. They
+   * did not, and a restarted voter stayed unreachable for 72 s until gRPC's own backoff had run out
+   * (kwatro-2, 2026-12-22).
+   */
+  @Test
+  void aStuckTransportIsRebuiltWhileThePeerNeedsTheSnapshot() throws Exception {
+    factory = new RebuildTrackingFactory();
+    factory.n3Down = true;
+    InMemoryStorage storage = new InMemoryStorage();
+    node =
+        new RaftNode(
+            configFor("n1", 5), storage, new KeyValueStateMachine(), factory, RaftMetrics.noop());
+    node.start();
+    await().atMost(5, TimeUnit.SECONDS).until(() -> node.role() == ServerRole.LEADER);
+    for (int i = 0; i < 20; i++) {
+      node.submitCommand(("SET k" + i + " v").getBytes(StandardCharsets.UTF_8))
+          .get(2, TimeUnit.SECONDS);
+    }
+    await().atMost(5, TimeUnit.SECONDS).until(() -> storage.getSnapshotIndex() > 0);
+    await().atMost(5, TimeUnit.SECONDS).until(() -> factory.deadTransportGotSnapshot);
+
+    // n3 is back. The channels built while it was down never recover, only a new one works.
+    factory.n3Down = false;
+
+    await().atMost(5, TimeUnit.SECONDS).until(() -> factory.healthyTransportReceivedSnapshot);
+  }
+
   private static RaftConfig configFor(String selfId) throws Exception {
+    return configFor(selfId, 100_000);
+  }
+
+  private static RaftConfig configFor(String selfId, int snapshotThreshold) throws Exception {
     java.util.Properties props = new java.util.Properties();
     props.setProperty("node.id", selfId);
     props.setProperty("node.port", "7001");
     props.setProperty("data.dir", "/tmp/raft-rebuild-unused/" + selfId);
-    props.setProperty("snapshot.threshold", "100000");
+    props.setProperty("snapshot.threshold", String.valueOf(snapshotThreshold));
     ADDRESS_OF.forEach((id, addr) -> props.setProperty("peer." + id, addr));
 
     java.nio.file.Path tmp = java.nio.file.Files.createTempFile("raft-rebuild-", ".properties");
@@ -114,12 +147,16 @@ class LeaderRebuildsStuckPeerTransportTest {
 
   /**
    * Counts how often each peer's transport is (re)built, and hands out a broken transport for n3's
-   * FIRST build and a healthy one thereafter. n2 is always healthy (the majority).
+   * FIRST build, and for every build while {@link #n3Down}, and a healthy one otherwise. n2 is
+   * always healthy (the majority).
    */
   private static final class RebuildTrackingFactory implements RaftTransportFactory {
 
     private final Map<String, Integer> connects = new ConcurrentHashMap<>();
     private final Map<String, Boolean> healthyGotAppend = new ConcurrentHashMap<>();
+    volatile boolean n3Down;
+    volatile boolean deadTransportGotSnapshot;
+    volatile boolean healthyTransportReceivedSnapshot;
 
     int connectCount(String peerId) {
       return connects.getOrDefault(peerId, 0);
@@ -134,8 +171,8 @@ class LeaderRebuildsStuckPeerTransportTest {
       String peerId = idOf(address);
       int build = connects.merge(peerId, 1, Integer::sum);
       // n3's first channel is dead; its rebuilt one (and n2 always) is healthy.
-      boolean healthy = !peerId.equals("n3") || build >= 2;
-      return new StubTransport(peerId, healthy, healthyGotAppend);
+      boolean healthy = !peerId.equals("n3") || (build >= 2 && !n3Down);
+      return new StubTransport(peerId, healthy, this);
     }
 
     private static String idOf(String address) {
@@ -152,12 +189,12 @@ class LeaderRebuildsStuckPeerTransportTest {
 
     private final String peerId;
     private final boolean healthy;
-    private final Map<String, Boolean> healthyGotAppend;
+    private final RebuildTrackingFactory factory;
 
-    StubTransport(String peerId, boolean healthy, Map<String, Boolean> healthyGotAppend) {
+    StubTransport(String peerId, boolean healthy, RebuildTrackingFactory factory) {
       this.peerId = peerId;
       this.healthy = healthy;
-      this.healthyGotAppend = healthyGotAppend;
+      this.factory = factory;
     }
 
     private static <T> CompletableFuture<T> dead() {
@@ -170,7 +207,7 @@ class LeaderRebuildsStuckPeerTransportTest {
     @Override
     public CompletableFuture<AppendEntriesResponse> appendEntries(AppendEntriesRequest request) {
       if (!healthy) return dead();
-      healthyGotAppend.put(peerId, true);
+      factory.healthyGotAppend.put(peerId, true);
       return CompletableFuture.completedFuture(
           AppendEntriesResponse.newBuilder().setTerm(request.getTerm()).setSuccess(true).build());
     }
@@ -192,7 +229,11 @@ class LeaderRebuildsStuckPeerTransportTest {
 
     @Override
     public CompletableFuture<InstallSnapshotResponse> installSnapshot(InstallSnapshotRequest r) {
-      if (!healthy) return dead();
+      if (!healthy) {
+        factory.deadTransportGotSnapshot = true;
+        return dead();
+      }
+      if (peerId.equals("n3")) factory.healthyTransportReceivedSnapshot = true;
       return CompletableFuture.completedFuture(
           InstallSnapshotResponse.newBuilder().setTerm(r.getTerm()).build());
     }
