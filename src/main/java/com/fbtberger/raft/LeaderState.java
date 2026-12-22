@@ -187,7 +187,7 @@ final class LeaderState extends RoleState {
     node.tellLeadershipLostLocked();
   }
 
-  /** v119: a leader has nothing to elect. */
+  /** A leader has nothing to elect. */
   @Override
   void onElectionTimeout() {}
 
@@ -198,11 +198,10 @@ final class LeaderState extends RoleState {
   }
 
   /**
-   * v122: a LEADER counts as having contact -- with itself. Without this a LEADER fell through to
-   * the timestamp the followers use -- which handleAppendEntries never writes on a leader, so it
-   * read as "no leader contact since 1970" and the incumbent granted the vote that unseated it.
-   * That was issue #2, and it was the half of the defect that decided whether the restarting node
-   * won.
+   * A LEADER counts as having contact -- with itself. Without this a LEADER fell through to the
+   * timestamp the followers use -- which handleAppendEntries never writes on a leader, so it read
+   * as "no leader contact since 1970" and the incumbent granted the vote that unseated it. That was
+   * issue #2, and it was the half of the defect that decided whether the restarting node won.
    */
   @Override
   boolean hasLeaderContact() {
@@ -312,11 +311,10 @@ final class LeaderState extends RoleState {
   }
 
   /**
-   * v101 — every {@value RaftNode#REPLICATION_STATUS_INTERVAL_MS} ms the leader states, for each
-   * member it is responsible for, how far it has actually got. This is the line that was missing
-   * when a follower sat at a stale index for hours: from the outside the cluster looked healthy
-   * (writes committed on the remaining majority) while a third of the nodes silently received
-   * nothing.
+   * Every {@value RaftNode#REPLICATION_STATUS_INTERVAL_MS} ms the leader states, for each member it
+   * is responsible for, how far it has actually got. This is the line that was missing when a
+   * follower sat at a stale index for hours: from the outside the cluster looked healthy (writes
+   * committed on the remaining majority) while a third of the nodes silently received nothing.
    *
    * <p>Members with a transport are listed with match/next index; members of the configuration
    * WITHOUT a transport are called out separately — that is a defect, not a lag. A peer whose
@@ -410,7 +408,7 @@ final class LeaderState extends RoleState {
     RaftTransport transport = node.peerTransports.get(peerId);
     if (transport == null) {
       // A configured member with no transport is replicated to by NOBODY — it will
-      // never receive an entry again. That must not be silent (v101).
+      // never receive an entry again. That must not be silent.
       node.logThrottled(peerId, "no transport for this peer — it is NOT being replicated to");
       return;
     }
@@ -482,7 +480,7 @@ final class LeaderState extends RoleState {
                   peerInflight.merge(peerId, -1, Integer::sum);
                   long confirmed = matchIndex.getOrDefault(peerId, 0L);
                   nextIndex.put(peerId, Math.max(1, confirmed + 1));
-                  // v117: after enough consecutive transport failures, the cached channel is
+                  // After enough consecutive transport failures, the cached channel is
                   // presumed stuck (peer recreated, connection dead but not self-healing).
                   // Discard it and build a fresh one — a new channel re-resolves DNS and
                   // reconnects, which is what actually un-sticks a peer left at a stale index.
@@ -498,7 +496,7 @@ final class LeaderState extends RoleState {
                   node.lock.unlock();
                 }
                 node.metrics.replicationFailure();
-                // v101: a replication failure used to vanish here without a trace.
+                // A replication failure used to vanish here without a trace.
                 node.peerLastFailure.put(peerId, String.valueOf(t));
                 node.logThrottled(
                     peerId,
@@ -670,7 +668,7 @@ final class LeaderState extends RoleState {
       }
       if (response.getSuccess()) {
         node.metrics.replicationSuccess();
-        // v105: the last error must not outlive the failure. It was still being printed
+        // The last error must not outlive the failure. It was still being printed
         // in the replication status line for a peer that had long since recovered
         // (match=348 lastAck=49ms lastError=UNAVAILABLE) — a diagnostic that lies is
         // worse than none.
@@ -702,12 +700,12 @@ final class LeaderState extends RoleState {
         handWitnessLeadershipOnLocked();
       } else {
         node.metrics.replicationFailure();
-        // §10.2.2 + v118: a rejection proves the follower does NOT hold the entry at the
+        // §10.2.2: a rejection proves the follower does NOT hold the entry at the
         // prevLogIndex we sent, so any matchIndex we recorded at/above it is a lie. Normally
         // impossible — but a wiped/rebuilt peer truncates its log back to 0 while the leader
         // still holds its pre-wipe (high) matchIndex. Clamping nextIndex to matchIndex+1 then
         // pins it above snapshotIndex forever and replicateTo never switches to InstallSnapshot
-        // (the "learner stuck at 0, leader silent" tail that outlives the v117 transport fix).
+        // (the "learner stuck at 0, leader silent" tail that outlives the transport rebuild).
         // Use the follower's reported last index to pull BOTH pointers down — monotonically,
         // since a rejection can only ever reveal the follower has less than we assumed.
         //

@@ -32,7 +32,7 @@ import org.slf4j.LoggerFactory;
  * while the cluster reports {@code UP}, because the remaining voters still form a majority. That is
  * the July picture, self-inflicted.
  *
- * <h2>The rule (v115): whichever log is further ahead wins</h2>
+ * <h2>The rule: whichever log is further ahead wins</h2>
  *
  * The first version only asked "does a WAL exist yet?". That is enough exactly once — on the way
  * OUT of Berkeley DB. It sets a trap for the way back: after the node has run on the WAL, the

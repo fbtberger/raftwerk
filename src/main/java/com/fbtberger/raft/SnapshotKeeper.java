@@ -88,13 +88,13 @@ final class SnapshotKeeper {
     if (node.lastApplied.get() - node.store.getSnapshotIndex() < node.config.snapshotThreshold()) {
       return;
     }
-    // v116: never compact while still catching up. The apply thread gets here after every
+    // Never compact while still catching up. The apply thread gets here after every
     // batch, including the partial batches a lagging follower/learner receives during catch-up
     // (commitIndex is capped at the last entry actually stored). The threshold can therefore be
     // crossed at an intermediate index while the leader has committed far beyond it -- and
     // snapshotting there would fold a mid-catch-up state and discard the log up to it before
     // the remaining entries are even applied. Only snapshot once level with what the leader
-    // says is committed: the caught-up predicate from isCaughtUp() (v105) minus the lease
+    // says is committed: the caught-up predicate from isCaughtUp() minus the lease
     // clause. A lagging lease must not stop a learner from compacting; a lagging apply must.
     // On the leader leaderCommitSeen() collapses to commitIndex, which lastApplied has just
     // been driven up to, so this is transparent there.

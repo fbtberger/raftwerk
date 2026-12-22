@@ -28,7 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v119 -- a node must run exactly one election per legitimate trigger.
+ * A node must run exactly one election per legitimate trigger.
  *
  * <h2>The bug this pins down (issue B: "two full elections in 52 ms")</h2>
  *
@@ -89,7 +89,7 @@ class ElectionGuardTest {
    * THE REGRESSION. A leader that runs a stale election task bumps its own term and campaigns again
    * -- exactly the 145 -&gt; 146 pair in the issue.
    *
-   * <p>Pre-fix: the term advances and a second RequestVote round goes out. With v119, {@code
+   * <p>Pre-fix: the term advances and a second RequestVote round goes out. With the fix, {@code
    * startElection()} returns immediately on {@code role == LEADER}.
    */
   @Test
@@ -202,8 +202,8 @@ class ElectionGuardTest {
 
     /**
      * One entry per PreVote RPC actually sent -- so a single round over two peers appears here
-     * twice. v119's first cut asserted on the size of this list as if it counted rounds; use {@link
-     * ElectionGuardTest#distinctTerms} to talk about rounds.
+     * twice. A first version of this test asserted on the size of this list as if it counted
+     * rounds; use {@link ElectionGuardTest#distinctTerms} to talk about rounds.
      */
     List<Long> preVoteRpcTerms() {
       return preVoteRounds;

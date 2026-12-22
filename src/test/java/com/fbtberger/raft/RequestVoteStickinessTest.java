@@ -29,20 +29,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v125 / §4.2.3 -- leader stickiness must also guard {@code RequestVote}, and must guard it by
+ * §4.2.3 -- leader stickiness must also guard {@code RequestVote}, and must guard it by
  * <em>ignoring</em> the request rather than merely denying the vote.
  *
  * <h2>The gap</h2>
  *
- * v122 gave {@code handlePreVote} a working stickiness check. {@code handleRequestVote} never had
- * one at all, so anything that reaches it directly -- a candidate that skips PreVote, an old peer,
- * a hostile one -- could still unseat a healthy leader.
+ * The fix for issue #2 gave {@code handlePreVote} a working stickiness check. {@code
+ * handleRequestVote} never had one at all, so anything that reaches it directly -- a candidate that
+ * skips PreVote, an old peer, a hostile one -- could still unseat a healthy leader.
  *
  * <h2>Why denying the vote is not enough</h2>
  *
- * The pre-v125 handler adopted a higher term (via {@code becomeFollowerLocked}) as its very first
- * act. A guard placed after that would deny the vote and still have done the damage: adopting the
- * term deposes the leader we were happily following and forces a fresh election. The disruption
+ * The handler before this fix adopted a higher term (via {@code becomeFollowerLocked}) as its very
+ * first act. A guard placed after that would deny the vote and still have done the damage: adopting
+ * the term deposes the leader we were happily following and forces a fresh election. The disruption
  * stickiness exists to prevent IS the term bump, not the granted vote. Hence the check runs first
  * and returns our unchanged term.
  *

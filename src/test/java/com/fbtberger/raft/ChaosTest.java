@@ -39,15 +39,15 @@ class ChaosTest {
   private final Map<String, RaftNode> nodes = new HashMap<>();
   private final Map<String, KeyValueStateMachine> machines = new HashMap<>();
   private final Map<String, Map<String, PartitionableTransport>> peerTransports = new HashMap<>();
-  // v117: partition / loss state lives per DIRECTED EDGE (fromNode -> toNode), independently of
-  // the transport instance. The leader may now rebuild a peer's transport on persistent failure
-  // (RaftNode v117); a partition must survive that — a fresh channel over a partitioned link is
+  // Partition / loss state lives per DIRECTED EDGE (fromNode -> toNode), independently of
+  // the transport instance. The leader may now rebuild a peer's transport on persistent failure;
+  // a partition must survive that — a fresh channel over a partitioned link is
   // still partitioned. Storing the state on the disposable transport made a rebuild silently heal
   // the partition. Keyed [fromNode][toNode], created once, reused by every rebuilt transport.
   private final Map<String, Map<String, LinkState>> linkStates =
       new java.util.concurrent.ConcurrentHashMap<>();
   private final List<Server> servers = new ArrayList<>();
-  // v117: rebuilds create channels at runtime from multiple node threads, so this must be
+  // Rebuilds create channels at runtime from multiple node threads, so this must be
   // thread-safe (was a plain ArrayList, only written single-threaded at startup before).
   private final List<ManagedChannel> channels = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -176,7 +176,7 @@ class ChaosTest {
                         .findFirst()
                         .orElseThrow();
                 // Reuse the persistent per-edge state so a rebuilt transport inherits any partition
-                // / loss already in effect (v117).
+                // / loss already in effect.
                 LinkState link =
                     linkStates
                         .computeIfAbsent(

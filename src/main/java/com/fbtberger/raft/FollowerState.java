@@ -65,10 +65,10 @@ final class FollowerState extends NonLeaderState {
     long currentTerm = node.store.getCurrentTerm();
     node.currentLeaderId = request.getLeaderId();
     node.resetElectionTimer();
-    // NOTE (v105): lastLeaderContactMs is deliberately NOT set here. It used to be — and
+    // NOTE: lastLeaderContactMs is deliberately NOT set here. It used to be — and
     // that made "leader contact" mean "bytes arrived", not "AppendEntries was actually
     // processed". A node that threw an exception on every AppendEntries (the truncateFrom
-    // bug, v104) therefore reported healthy readiness while replicating nothing at all,
+    // bug) therefore reported healthy readiness while replicating nothing at all,
     // for hours. Contact is now recorded only on the paths that produce a response — the
     // consistency-check rejection below, and the successful append at the end.
 
@@ -93,7 +93,7 @@ final class FollowerState extends NonLeaderState {
         // A rejection IS healthy contact: we answered, and the leader will back off
         // and retry from further back (§5.3).
         node.lastLeaderContactMs = node.nowMs();
-        // v118: tell the leader how far our log actually reaches. A wiped peer reports 0,
+        // Tell the leader how far our log actually reaches. A wiped peer reports 0,
         // so the leader can drop nextIndex to 1 (<= snapshotIndex) and switch to
         // InstallSnapshot in a single round instead of pinning at a stale matchIndex.
         return AppendEntriesResponse.newBuilder()
@@ -152,7 +152,7 @@ final class FollowerState extends NonLeaderState {
     // Rule 5: pull commitIndex forward to whatever the leader says
     // is safe, capped at the last entry we actually just stored.
     //
-    // v116: record what the leader says is committed BEFORE applying. During a chunked
+    // Record what the leader says is committed BEFORE applying. During a chunked
     // catch-up this batch may carry only part of what the leader has committed, so
     // commitIndex below is capped at lastNewIndex while leaderCommit runs ahead.
     // maybeTakeSnapshotLocked() (reached from applyCommittedEntries) gates on

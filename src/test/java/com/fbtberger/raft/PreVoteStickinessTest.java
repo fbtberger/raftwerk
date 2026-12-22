@@ -27,7 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v122 / issue #2 -- leader stickiness (&sect;4.2.3) must actually hold on the node it matters for.
+ * Issue #2 -- leader stickiness (&sect;4.2.3) must actually hold on the node it matters for.
  *
  * <h2>The bug</h2>
  *

@@ -56,8 +56,8 @@ service RaftClientService {
   //
   // Until this existed the operation was reachable only through the JMX MBean
   // (RaftNodeMXBean#transferLeadership), which means: not from an operator's
-  // machine, and not on a host carrying only a JRE. RaftNode has been able to
-  // do it since v125; nothing could ask.
+  // machine, and not on a host carrying only a JRE. RaftNode could already do
+  // it; nothing could ask.
   rpc TransferLeadership(TransferLeadershipRequest) returns (ReconfigurationResponse);
 }
 

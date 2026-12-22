@@ -170,7 +170,7 @@ class TlsAndTimeoutsTest {
 
   @Test
   void grpcMtlsRoundTrip() throws Exception {
-    // v162 -- a node certificate now has to carry the node id in its CN, because the server
+    // A node certificate now has to carry the node id in its CN, because the server
     // binds the sender id in the message to it. A bare SelfSignedCertificate cannot express
     // that shape (CN is the hostname and there are no SANs), so the round trip is driven from
     // the same throwaway PKI the transport tests use.

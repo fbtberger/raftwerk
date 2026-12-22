@@ -81,7 +81,7 @@ import org.openjdk.jmh.annotations.Warmup;
 @Measurement(iterations = 5)
 public class StorageBenchmark {
 
-  // ── 1 & 2: appends — rebuilt in v114 ─────────────────────────────────────
+  // ── 1 & 2: appends ─────────────────────────────────────
   //
   // The first version of these was wrong, and wrong in a way worth recording, because the
   // numbers it produced looked like numbers:
@@ -286,7 +286,7 @@ public class StorageBenchmark {
   }
 
   /**
-   * What a node restart <b>actually</b> costs (v115).
+   * What a node restart <b>actually</b> costs.
    *
    * <p>{@link #recoverFromAnExistingLog} only opens the storage — and that measurement said
    * something flattering about Berkeley DB: 49 ms at 50 000 entries against the WAL's 378 ms,

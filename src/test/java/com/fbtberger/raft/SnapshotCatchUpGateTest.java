@@ -17,8 +17,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v116 — a follower (or learner) must not take a snapshot, and compact its log, while it is still
- * catching up to the leader.
+ * A follower (or learner) must not take a snapshot, and compact its log, while it is still catching
+ * up to the leader.
  *
  * <h2>The bug this pins down</h2>
  *
@@ -31,8 +31,8 @@ import org.junit.jupiter.api.Test;
  *
  * <p>The fix gates the snapshot on {@code appliedIndex() >= leaderCommitSeen()}: only compact once
  * level with what the leader says is committed. That is the caught-up predicate from {@link
- * RaftNode#isCaughtUp()} (v105) without the lease clause — a lagging lease must not stop a learner
- * from compacting, a lagging <i>apply</i> must.
+ * RaftNode#isCaughtUp()} without the lease clause — a lagging lease must not stop a learner from
+ * compacting, a lagging <i>apply</i> must.
  *
  * <h2>Why the assertion counts {@code prepareCowSnapshot()} calls</h2>
  *

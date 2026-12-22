@@ -174,12 +174,12 @@ public final class GrpcTransportServer implements RaftTransportServer {
     }
 
     /**
-     * v102 — an exception in an RPC handler used to be answered with {@code observer.onError(e)}
-     * and logged NOWHERE. gRPC turns it into a bare {@code UNKNOWN} on the caller's side, so the
-     * leader reported "AppendEntries fehlgeschlagen: UNKNOWN" while the node that actually threw
-     * said nothing at all. A follower can reject the entire log forever that way — the leader
-     * resets nextIndex to 1, resends everything, the receiver throws again — with no way to find
-     * out why. The receiving side is the only one that knows; it has to say so.
+     * An exception in an RPC handler used to be answered with {@code observer.onError(e)} and
+     * logged NOWHERE. gRPC turns it into a bare {@code UNKNOWN} on the caller's side, so the leader
+     * reported "AppendEntries fehlgeschlagen: UNKNOWN" while the node that actually threw said
+     * nothing at all. A follower can reject the entire log forever that way — the leader resets
+     * nextIndex to 1, resends everything, the receiver throws again — with no way to find out why.
+     * The receiving side is the only one that knows; it has to say so.
      */
     private static <T> void fail(
         String rpc, RuntimeException e, StreamObserver<T> observer, String context) {

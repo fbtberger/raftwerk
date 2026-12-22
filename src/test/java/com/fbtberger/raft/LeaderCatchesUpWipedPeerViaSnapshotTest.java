@@ -27,8 +27,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v118 — a leader must catch a wiped peer up via InstallSnapshot even when it still holds that
- * peer's stale, pre-wipe matchIndex.
+ * A leader must catch a wiped peer up via InstallSnapshot even when it still holds that peer's
+ * stale, pre-wipe matchIndex.
  *
  * <h2>The bug this pins down</h2>
  *
@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
  * violates that: the leader still holds the peer's old, high matchIndex, so nextIndex is pinned
  * above {@code snapshotIndex} and {@code replicateTo}'s "{@code nextIndex <= snapshotIndex} =>
  * InstallSnapshot" switch never fires. The peer is probed at a prevLogIndex it can never satisfy,
- * rejects forever, and stays at appliedIndex 0 — the tail that outlives the v117 transport rebuild
+ * rejects forever, and stays at appliedIndex 0 — the tail that outlives the transport rebuild
  * (which un-sticks the <i>channel</i>, but not the stale index behind it). On dev this stranded a
  * freshly-wiped kwatro-5 at 0 with the leader frozen at {@code match=730 next=731}; on Hetzner it
  * would strand every rebuilt data host.
@@ -103,7 +103,7 @@ class LeaderCatchesUpWipedPeerViaSnapshotTest {
     node.submitCommand("SET after wipe".getBytes(StandardCharsets.UTF_8)).get(2, TimeUnit.SECONDS);
 
     // THE ASSERTION. Pre-fix: nextIndex pinned at matchIndex+1 (> snapshotIndex), n3 only ever
-    // gets rejected heartbeats, never a snapshot — this times out. With v118: the reject hint
+    // gets rejected heartbeats, never a snapshot — this times out. With the fix: the reject hint
     // drops nextIndex to 1 (<= snapshotIndex) and InstallSnapshot is sent.
     await().atMost(5, TimeUnit.SECONDS).until(factory::n3ReceivedInstallSnapshot);
   }

@@ -112,7 +112,7 @@ message RequestVoteRequest {
   string candidateId = 2;
   int64 lastLogIndex = 3;
   int64 lastLogTerm = 4;
-  // v125: set only when the candidate was told to campaign by the incumbent
+  // Set only when the candidate was told to campaign by the incumbent
   // leader via TimeoutNow (§3.10). Leader stickiness (§4.2.3) makes every
   // healthy follower refuse a vote while it still hears from a leader -- which
   // is exactly what a leadership transfer needs them NOT to do, since the
@@ -141,7 +141,7 @@ message AppendEntriesRequest {
 message AppendEntriesResponse {
   int64 term = 1;
   bool success = 2;
-  // v118: on a rejection, the follower's own last log index. The leader uses it to back
+  // On a rejection, the follower's own last log index. The leader uses it to back
   // nextIndex/matchIndex down past a stale-high matchIndex — the case where a peer was wiped
   // (log truncated back) while the leader still held its pre-wipe match, which otherwise pins
   // nextIndex above snapshotIndex forever and the InstallSnapshot switch never fires. Unset (0)
