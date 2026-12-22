@@ -191,7 +191,7 @@ class ChaosTest {
 
       Server srv =
           InProcessServerBuilder.forName(address)
-              .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+              .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
               .build()
               .start();
       servers.add(srv);

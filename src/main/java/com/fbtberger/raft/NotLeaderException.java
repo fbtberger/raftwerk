@@ -8,11 +8,8 @@ package com.fbtberger.raft;
  * This server will not take the request because it is not the leader (or is handing the leadership
  * over, or is a witness). Try the server named in {@link #leaderHint}; {@code null} if no leader is
  * known yet.
- *
- * <p>Not final only so that the deprecated alias {@code RaftNode.NotLeaderException} can extend it
- * while applications move over; it becomes final when the alias is removed.
  */
-public class NotLeaderException extends RuntimeException {
+public final class NotLeaderException extends RuntimeException {
   /** The server to try instead, {@code null} if none is known. */
   public final String leaderHint;
 

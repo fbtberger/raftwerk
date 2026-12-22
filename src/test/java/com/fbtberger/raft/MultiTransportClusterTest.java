@@ -174,7 +174,7 @@ class MultiTransportClusterTest {
       RaftConfig cfg = config(id, e.getValue(), peers);
       RaftNode node = new RaftNode(cfg, store, sm, createFactory(transport), RaftMetrics.noop());
       nodes.put(id, node);
-      handlers.get(id).setDelegate(node);
+      handlers.get(id).setDelegate(node.peerRpcHandler());
     }
 
     // Phase 3: start Raft

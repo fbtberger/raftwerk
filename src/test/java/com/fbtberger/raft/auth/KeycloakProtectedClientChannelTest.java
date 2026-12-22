@@ -66,7 +66,7 @@ class KeycloakProtectedClientChannelTest {
     server =
         new GrpcTransportServer(
             0,
-            node,
+            node.peerRpcHandler(),
             TlsConfig.disabled(),
             List.of(ServerInterceptors.intercept(new RaftClientGrpcService(node), interceptor)));
     server.start();
@@ -206,7 +206,7 @@ class KeycloakProtectedClientChannelTest {
     GrpcTransportServer open =
         new GrpcTransportServer(
             0,
-            node,
+            node.peerRpcHandler(),
             TlsConfig.disabled(),
             List.of(ServerInterceptors.intercept(new RaftClientGrpcService(node), off)));
     open.start();

@@ -317,7 +317,7 @@ class WitnessClusterTest {
       servers.put(
           id,
           InProcessServerBuilder.forName(addresses.get(id))
-              .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+              .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
               .build()
               .start());
     }

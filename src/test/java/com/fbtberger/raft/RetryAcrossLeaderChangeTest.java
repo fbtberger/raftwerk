@@ -64,7 +64,7 @@ class RetryAcrossLeaderChangeTest {
       nodes.put(peer.getKey(), node);
       servers.add(
           InProcessServerBuilder.forName(peer.getValue())
-              .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+              .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
               .build()
               .start());
     }

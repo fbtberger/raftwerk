@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.7 · 22 December 2026"
+date: "Version 1.8 · 22 December 2026"
 ---
 
 <div class="docinfo">
@@ -284,8 +284,8 @@ Its public surface:
 | Area | Methods |
 |---|---|
 | Life cycle | `start()`, `shutdown()` |
-| Peer RPC handling | `peerRpcHandler()`: the `RaftRpcHandler` to give the transport server. The `handle...` methods on the node itself are deprecated (D20) |
-| Errors | Top-level classes `NotLeaderException` (with `leaderHint`), `OverloadedException` (with `retryAfterMs`), `StaleClientRequestException`, `FollowerReadException`, `ConfigurationChangeException`; the nested `RaftNode.*Exception` names are deprecated aliases (D20) |
+| Peer RPC handling | `peerRpcHandler()`: the `RaftRpcHandler` to give the transport server. The node itself is no `RaftRpcHandler` (D20) |
+| Errors | Top-level classes `NotLeaderException` (with `leaderHint`), `OverloadedException` (with `retryAfterMs`), `StaleClientRequestException`, `FollowerReadException`, `ConfigurationChangeException` (D20) |
 | Commands | `submitCommand(command)`, `submitCommand(name, command)`, and the variants with a session tag |
 | Reads | `readIndex()`, `leaseRead()`, `query(...)`, `queryWithLease(...)`, `queryAnyRole(...)`, `readIndexAnyRole()` |
 | Membership | `addServer`, `removeServer`, `addLearner`, `promoteLearner`, `removeLearner`, `setConfiguration` (joint consensus) |
@@ -769,7 +769,7 @@ release without deleting its data directory (it then catches up from the leader)
 | D17 | Heartbeat interval and election timeout range are **configuration** (`ElectionTiming`), the clock and random source of the election are **injected** (`MonotonicClock`, `RandomGenerator`) | The paper's 50/150/300 ms fit a LAN, not WireGuard links between data centres or Raspberry Pis; tests decide lease expiry and timeout draws without sleeping | Every server of a group must use the same values; a wrong pair is refused at start (min < 2 x heartbeat, max < min) |
 | D18 | The concerns of `RaftNode` that do not depend on the role live in **components** (`Membership`, `CommandIntake`, `ReadPath`, `Applier`, `SnapshotKeeper`); the node keeps state, lock, transitions and the public API | One class per concern can be read and reviewed on its own; the public API stays stable for applications | Components reach into the node's package-private fields like the role objects; the node's public methods are thin delegates |
 | D19 | Snapshot lengths are **8 bytes** where 4 do not suffice: stream format 2 to followers, version 2 of the `WalStorage` snapshot file, a marked 8-byte length for a container section. The old layouts are still read, and still written on the wire where they fit | The 31-bit length word limited a payload to 2 GiB, and a leader silently could not send a larger one; the stream needed a way to say which layout follows | A follower before 1.6 refuses a snapshot above 2 GiB; a node that wrote a version 2 snapshot file cannot be downgraded with its data directory |
-| D20 | The **public API** of `RaftNode` holds what applications use: the exceptions are top-level classes of `com.fbtberger.raft`, the peer RPCs go through `peerRpcHandler()`. Done in two steps: first the old names (`RaftNode.NotLeaderException` & co., `RaftNode` as `RaftRpcHandler`) stay as deprecated aliases and the node keeps throwing the alias types, so `catch` of either name sees every refusal; they are removed once Raftzeit and Raftspiel use the new names | A client of the node saw `handleAppendEntries` beside `submitCommand` and had to name the node to catch its errors; nested exceptions tie every client to the class that throws them | Until the second step the old names compile with removal warnings; the top-level exceptions are not final while their aliases extend them |
+| D20 | The **public API** of `RaftNode` holds what applications use: the exceptions are top-level classes of `com.fbtberger.raft`, the peer RPCs go through `peerRpcHandler()`. Done in two steps: first the old names (`RaftNode.NotLeaderException` & co., `RaftNode` as `RaftRpcHandler`) stayed as deprecated aliases while Raftzeit and Raftspiel moved over; since 1.8 they are gone | A client of the node saw `handleAppendEntries` beside `submitCommand` and had to name the node to catch its errors; nested exceptions tie every client to the class that throws them | Code that still names `RaftNode.NotLeaderException` or passes the node as handler no longer compiles; Raftzeit and Raftspiel were moved first |
 
 <div class="pagebreak"></div>
 

@@ -274,7 +274,7 @@ class MembershipMoveTest {
     servers.put(
         id,
         InProcessServerBuilder.forName(address(id))
-            .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
             .build()
             .start());
     node.start();

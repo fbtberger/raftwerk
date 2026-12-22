@@ -15,11 +15,8 @@ package com.fbtberger.raft;
  * queue into this process, where it grows until every client has timed out on a command that is
  * still going to be applied. Refusing at the door keeps the latency of what was accepted bounded
  * and tells the client the truth while it can still act on it.
- *
- * <p>Not final only so that the deprecated alias {@code RaftNode.OverloadedException} can extend it
- * while applications move over; it becomes final when the alias is removed.
  */
-public class OverloadedException extends RuntimeException {
+public final class OverloadedException extends RuntimeException {
   /** A first guess; the client stretches it on every further refusal. */
   public static final long RETRY_AFTER_MS = 50;
 

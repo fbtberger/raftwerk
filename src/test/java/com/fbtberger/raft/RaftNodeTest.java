@@ -63,7 +63,7 @@ class RaftNodeTest {
     grpcServer =
         InProcessServerBuilder.forName(SERVER_NAME)
             .directExecutor()
-            .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
             .build()
             .start();
 
@@ -775,7 +775,7 @@ class RaftNodeTest {
     Server srv =
         InProcessServerBuilder.forName(address)
             .directExecutor()
-            .addService(new GrpcTransportServer.RaftServiceAdapter(peerNode))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(peerNode.peerRpcHandler()))
             .build()
             .start();
     peerServers.add(srv);
