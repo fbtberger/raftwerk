@@ -551,19 +551,8 @@ final class LeaderState extends RoleState {
       if (snapshot == null) {
         return;
       }
-      if (snapshot.dataLength > Integer.MAX_VALUE) {
-        node.logThrottled(
-            peerId,
-            "cannot send snapshot "
-                + snapshot.lastIncludedIndex
-                + " to "
-                + peerId
-                + ": its payload of "
-                + snapshot.dataLength
-                + " bytes exceeds the 2 GiB the "
-                + "InstallSnapshot stream can describe");
-        return;
-      }
+      // A payload beyond 2 GiB goes out with the 8-byte length (D19); a follower
+      // that predates it refuses the chunks and stays where it is until upgraded.
       transfer = new RaftNode.SnapshotTransfer(snapshot);
       snapshotTransfers.put(peerId, transfer);
     }
@@ -603,6 +592,7 @@ final class LeaderState extends RoleState {
             .setOffset(offset)
             .setData(com.google.protobuf.UnsafeByteOperations.unsafeWrap(chunk))
             .setDone(done)
+            .setFormat(transfer.format)
             .build();
 
     transfer.inFlight = true;

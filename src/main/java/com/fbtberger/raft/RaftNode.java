@@ -1726,6 +1726,7 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   static final class SnapshotTransfer {
     final long lastIncludedIndex;
     final long lastIncludedTerm;
+    final int format;
     final byte[] header;
     final long payloadLength;
     final byte[] trailer;
@@ -1737,7 +1738,8 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
       this.lastIncludedIndex = snapshot.lastIncludedIndex;
       this.lastIncludedTerm = snapshot.lastIncludedTerm;
       this.payloadLength = snapshot.dataLength;
-      this.header = snapshotHeader((int) snapshot.dataLength, snapshot.sessionData.length > 0);
+      this.format = snapshotFormat(snapshot.dataLength);
+      this.header = snapshotHeader(snapshot.dataLength, snapshot.sessionData.length > 0);
       this.trailer = snapshotTrailer(snapshot.configurationData, snapshot.sessionData);
       this.totalLength = header.length + payloadLength + trailer.length;
     }
@@ -1792,12 +1794,75 @@ public final class RaftNode implements com.fbtberger.raft.transport.RaftRpcHandl
   }
 
   /**
-   * The four bytes that open the stream: payload length, top bit set if a session table follows.
+   * The stream layout of the original format: a 4-byte header, payload length with the top bit set
+   * if a session table follows. Every version of Raftwerk reads it; it describes a payload of at
+   * most {@link Integer#MAX_VALUE} bytes.
    */
-  static byte[] snapshotHeader(int payloadLength, boolean withSessions) {
-    byte[] header = new byte[Integer.BYTES];
-    writeInt(header, 0, withSessions ? payloadLength | SNAPSHOT_HAS_SESSIONS : payloadLength);
+  static final int SNAPSHOT_FORMAT_INT_LENGTH = 0;
+
+  /**
+   * The stream layout for larger payloads: a flags byte ({@link #SNAPSHOT_FLAG_SESSIONS}) and an
+   * 8-byte payload length. Sent only when the payload does not fit the original layout, so that a
+   * cluster in the middle of a rolling upgrade keeps exchanging every snapshot it could exchange
+   * before (decision D19).
+   */
+  static final int SNAPSHOT_FORMAT_LONG_LENGTH = 2;
+
+  /** Flags byte of {@link #SNAPSHOT_FORMAT_LONG_LENGTH}: a session table follows. */
+  static final int SNAPSHOT_FLAG_SESSIONS = 0x01;
+
+  /** The layout a payload of this length is sent in: the original one whenever it fits. */
+  static int snapshotFormat(long payloadLength) {
+    return payloadLength <= Integer.MAX_VALUE
+        ? SNAPSHOT_FORMAT_INT_LENGTH
+        : SNAPSHOT_FORMAT_LONG_LENGTH;
+  }
+
+  /**
+   * How many bytes open the stream in the given layout; -1 for a layout this node does not know.
+   */
+  static int snapshotHeaderLength(int format) {
+    return switch (format) {
+      case SNAPSHOT_FORMAT_INT_LENGTH -> Integer.BYTES;
+      case SNAPSHOT_FORMAT_LONG_LENGTH -> 1 + Long.BYTES;
+      default -> -1;
+    };
+  }
+
+  /**
+   * The bytes that open the stream, in the layout {@link #snapshotFormat} chooses for the length.
+   */
+  static byte[] snapshotHeader(long payloadLength, boolean withSessions) {
+    if (snapshotFormat(payloadLength) == SNAPSHOT_FORMAT_INT_LENGTH) {
+      byte[] header = new byte[Integer.BYTES];
+      int length = (int) payloadLength;
+      writeInt(header, 0, withSessions ? length | SNAPSHOT_HAS_SESSIONS : length);
+      return header;
+    }
+    byte[] header = new byte[1 + Long.BYTES];
+    header[0] = (byte) (withSessions ? SNAPSHOT_FLAG_SESSIONS : 0);
+    writeInt(header, 1, (int) (payloadLength >>> 32));
+    writeInt(header, 1 + Integer.BYTES, (int) payloadLength);
     return header;
+  }
+
+  /** What a stream header says: the payload length and whether a session table follows. */
+  record SnapshotHeader(long payloadLength, boolean withSessions) {
+
+    /** Reads a header of the given layout; the array holds exactly its bytes. */
+    static SnapshotHeader parse(int format, byte[] header) {
+      if (format == SNAPSHOT_FORMAT_INT_LENGTH) {
+        int head = readInt(header, 0);
+        return new SnapshotHeader(
+            head & ~SNAPSHOT_HAS_SESSIONS, (head & SNAPSHOT_HAS_SESSIONS) != 0);
+      }
+      long length =
+          ((long) readInt(header, 1) << 32) | (readInt(header, 1 + Integer.BYTES) & 0xFFFF_FFFFL);
+      if (length < 0) {
+        throw new IllegalArgumentException("snapshot header gives a negative length");
+      }
+      return new SnapshotHeader(length, (header[0] & SNAPSHOT_FLAG_SESSIONS) != 0);
+    }
   }
 
   /**
