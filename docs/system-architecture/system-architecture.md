@@ -2,7 +2,7 @@
 title: "Raftwerk – System Architecture"
 subtitle: "Comprehensive architecture description (arc42)"
 author: "fbt Berger · Future Build Technology Berger"
-date: "Version 1.4 · 21 December 2026"
+date: "Version 1.5 · 21 December 2026"
 ---
 
 <div class="docinfo">
@@ -238,7 +238,7 @@ election timer, and its public methods delegate to one component per concern:
 | Component | Concern |
 |---|---|
 | `Membership` | Single-server changes, joint consensus, learners; applies configuration entries and recomputes the effective configuration; majority and voting membership. The configuration itself stays in the node's fields, because the role states read it on every RPC |
-| `CommandIntake` | The way in for client commands: admission (witness, leadership, transfer, overload), routing to the named state machine, the leader-side `prepare` of `LeaderPreparation` state machines, the append |
+| `CommandIntake` | The way in for client commands: admission (witness, leadership, transfer, overload), routing to the named state machine, the leader-side `prepare` of `LeaderPreparation` state machines, the append. Commands with and without a client session take the same path (`submit`, `admitLocked`); who prepared a command travels with its entry (`ClientEntry`), not through a field of the node |
 | `ReadPath` | ReadIndex, lease reads, follower reads and the wait for the applied index that ends each of them |
 | `Applier` | The apply thread (D16): drains committed entries, applies them in log order, restores a snapshot installed from the leader |
 | `SnapshotKeeper` | Decides when a snapshot is due, captures it on the apply thread, writes it on the snapshot thread, compacts a witness's log, restores at start |

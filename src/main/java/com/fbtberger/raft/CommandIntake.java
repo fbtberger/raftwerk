@@ -28,40 +28,6 @@ final class CommandIntake {
   }
 
   /**
-   * The node's half of the double dispatch with {@link StateMachine#beforeAppend}. Called under
-   * {@code lock} only, from {@link #entryForLocked}.
-   */
-  final LeaderAppend leaderAppend =
-      new LeaderAppend() {
-        @Override
-        public byte[] asSubmitted(StateMachine stateMachine, byte[] command) {
-          return command;
-        }
-
-        @Override
-        public byte[] prepared(LeaderPreparation stateMachine, byte[] command) {
-          // Under the lock: true for exactly the position this command is appended at.
-          // And under the state machine's own monitor: the apply thread applies to it
-          // without the Raft lock, and holds that monitor while it does (see
-          // applyToItsStateMachine), so prepare never sees an apply half done.
-          LeaderPreparation.Leadership leadership =
-              new LeaderPreparation.Leadership(
-                  node.store.getCurrentTerm(), node.lastApplied.get() >= node.state.noOpIndex());
-          byte[] prepared;
-          synchronized (stateMachine) {
-            prepared = stateMachine.prepare(leadership, command);
-          }
-          if (prepared == null) {
-            throw new IllegalStateException(
-                stateMachine.getClass().getSimpleName() + ".prepare returned null");
-          }
-          preparedUnderThisLeadership.add(stateMachine);
-          justPrepared = stateMachine;
-          return prepared;
-        }
-      };
-
-  /**
    * The state machines that prepared a command since this node last became leader: the ones to tell
    * when the leadership is lost. Guarded by {@code lock}.
    */
@@ -69,47 +35,44 @@ final class CommandIntake {
       java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
   /**
-   * The state machine that prepared the command {@link #entryForLocked} has just built an entry
-   * for, {@code null} if it needed no preparation. Taken by the submission that appends the entry.
-   * Guarded by {@code lock}.
+   * The session a command is submitted under, for exactly-once execution (§6.3); {@code null} when
+   * a command is submitted without one.
    */
-  LeaderPreparation justPrepared;
+  record SessionTag(String clientId, long sequence, long ackedSequence) {
+
+    /** The refusal for a tag that cannot be right, {@code null} if it can. */
+    IllegalArgumentException invalid() {
+      if (clientId == null || clientId.isEmpty()) {
+        return new IllegalArgumentException("clientId must not be empty");
+      }
+      if (sequence < 1 || ackedSequence >= sequence) {
+        return new IllegalArgumentException(
+            "sequence must be >= 1 and above ackedSequence (sequence="
+                + sequence
+                + ", ackedSequence="
+                + ackedSequence
+                + ")");
+      }
+      return null;
+    }
+
+    void writeTo(LogEntry.Builder entry) {
+      entry.setClientId(clientId).setSequence(sequence).setAckedSequence(ackedSequence);
+    }
+  }
+
+  /**
+   * A client's command made ready for the log: the entry, and the state machine that prepared it
+   * ({@code null} if it needed no preparation), which is told once the entry is appended.
+   */
+  record ClientEntry(LogEntry.Builder entry, LeaderPreparation preparedBy) {}
 
   CompletableFuture<byte[]> submitCommand(byte[] command) {
     return submitCommand(StateMachineRegistry.APPLICATION, command);
   }
 
   CompletableFuture<byte[]> submitCommand(String stateMachine, byte[] command) {
-    node.lock.lock();
-    try {
-      if (node.witness) {
-        node.metrics.clientRejected();
-        return node.failedFuture(witnessRefusalLocked());
-      }
-      LeaderState leader = node.state.asLeader();
-      if (leader == null) {
-        node.metrics.clientRejected();
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
-      }
-      if (leader.transferTarget() != null) {
-        node.metrics.clientRejected();
-        return node.failedFuture(new RaftNode.NotLeaderException(leader.transferTarget()));
-      }
-      if (overloadedWithWritesLocked()) {
-        return node.failedFuture(
-            new RaftNode.OverloadedException("commands", node.pendingClientRequests.size()));
-      }
-      LogEntry.Builder entry;
-      try {
-        entry = entryForLocked(stateMachine, command);
-      } catch (RuntimeException e) {
-        node.metrics.clientRejected();
-        return node.failedFuture(e);
-      }
-      return appendPreparedLocked(leader, entry);
-    } finally {
-      node.lock.unlock();
-    }
+    return submit(stateMachine, command, null);
   }
 
   CompletableFuture<byte[]> submitCommand(
@@ -120,50 +83,70 @@ final class CommandIntake {
 
   CompletableFuture<byte[]> submitCommand(
       String stateMachine, byte[] command, String clientId, long sequence, long ackedSequence) {
-    if (clientId == null || clientId.isEmpty()) {
-      return node.failedFuture(new IllegalArgumentException("clientId must not be empty"));
+    SessionTag session = new SessionTag(clientId, sequence, ackedSequence);
+    IllegalArgumentException invalid = session.invalid();
+    if (invalid != null) {
+      return node.failedFuture(invalid);
     }
-    if (sequence < 1 || ackedSequence >= sequence) {
-      return node.failedFuture(
-          new IllegalArgumentException(
-              "sequence must be >= 1 and above ackedSequence (sequence="
-                  + sequence
-                  + ", ackedSequence="
-                  + ackedSequence
-                  + ")"));
-    }
+    return submit(stateMachine, command, session);
+  }
+
+  /**
+   * The one way in for every client command, with or without a session: admission, entry, append.
+   * Both public variants come through here, so neither can admit, route or prepare differently.
+   */
+  private CompletableFuture<byte[]> submit(
+      String stateMachine, byte[] command, SessionTag session) {
     node.lock.lock();
     try {
-      if (node.witness) {
+      LeaderState leader;
+      try {
+        leader = admitLocked();
+      } catch (RaftNode.OverloadedException e) {
+        return node.failedFuture(e);
+      } catch (RuntimeException e) {
         node.metrics.clientRejected();
-        return node.failedFuture(witnessRefusalLocked());
+        return node.failedFuture(e);
       }
-      LeaderState leader = node.state.asLeader();
-      if (leader == null) {
-        node.metrics.clientRejected();
-        return node.failedFuture(new RaftNode.NotLeaderException(node.currentLeaderId));
-      }
-      if (leader.transferTarget() != null) {
-        node.metrics.clientRejected();
-        return node.failedFuture(new RaftNode.NotLeaderException(leader.transferTarget()));
-      }
-      if (overloadedWithWritesLocked()) {
-        return node.failedFuture(
-            new RaftNode.OverloadedException("commands", node.pendingClientRequests.size()));
-      }
-      LogEntry.Builder entry;
+      ClientEntry entry;
       try {
         entry = entryForLocked(stateMachine, command);
       } catch (RuntimeException e) {
         node.metrics.clientRejected();
         return node.failedFuture(e);
       }
-      return appendPreparedLocked(
-          leader,
-          entry.setClientId(clientId).setSequence(sequence).setAckedSequence(ackedSequence));
+      if (session != null) {
+        session.writeTo(entry.entry());
+      }
+      return appendLocked(leader, entry);
     } finally {
       node.lock.unlock();
     }
+  }
+
+  /**
+   * Admission of a client command: this node is a data node, the leader, not handing the leadership
+   * over, and not overloaded. Caller must hold {@code lock}.
+   *
+   * @return the leader state to append under
+   * @throws RaftNode.NotLeaderException if this node may not take the command, naming where to go
+   * @throws RaftNode.OverloadedException if too many commands wait for their commit (counted)
+   */
+  LeaderState admitLocked() {
+    if (node.witness) {
+      throw witnessRefusalLocked();
+    }
+    LeaderState leader = node.state.asLeader();
+    if (leader == null) {
+      throw new RaftNode.NotLeaderException(node.currentLeaderId);
+    }
+    if (leader.transferTarget() != null) {
+      throw new RaftNode.NotLeaderException(leader.transferTarget());
+    }
+    if (overloadedWithWritesLocked()) {
+      throw new RaftNode.OverloadedException("commands", node.pendingClientRequests.size());
+    }
+    return leader;
   }
 
   /**
@@ -172,9 +155,9 @@ final class CommandIntake {
    * replicated and before it can be committed and applied (on a single node that happens within
    * this call). Caller must hold {@code lock}.
    */
-  CompletableFuture<byte[]> appendPreparedLocked(LeaderState leader, LogEntry.Builder entry) {
-    LeaderPreparation preparedBy = justPrepared;
-    justPrepared = null;
+  CompletableFuture<byte[]> appendLocked(LeaderState leader, ClientEntry client) {
+    LeaderPreparation preparedBy = client.preparedBy();
+    LogEntry.Builder entry = client.entry();
     if (preparedBy == null) {
       return leader.appendAndReplicateLocked(entry, null);
     }
@@ -202,13 +185,11 @@ final class CommandIntake {
       }
     }
     preparedUnderThisLeadership.clear();
-    justPrepared = null;
   }
 
   /**
    * Builds the log entry for a client's command: chooses the state machine it is for and, if that
-   * one asks for it, lets it prepare the command. Both ways of submitting a command come through
-   * here, so neither can route or prepare differently.
+   * one asks for it, lets it prepare the command.
    *
    * <p>Leader only, and before the append: the one point at which a state machine may fix a
    * non-deterministic value into the command (see {@link LeaderPreparation}). What it returns is
@@ -217,11 +198,11 @@ final class CommandIntake {
    * @throws UnknownStateMachineException if nothing is registered under the name
    * @throws RuntimeException whatever {@code prepare} threw; nothing is appended
    */
-  LogEntry.Builder entryForLocked(String stateMachine, byte[] command) {
+  ClientEntry entryForLocked(String stateMachine, byte[] command) {
     StateMachine target = node.stateMachines.require(stateMachine);
-    justPrepared = null;
-    // The state machine says which kind it is by the method of leaderAppend it calls.
-    byte[] prepared = target.beforeAppend(leaderAppend, command);
+    Preparation preparation = new Preparation();
+    // The state machine says which kind it is by the method of the preparation it calls.
+    byte[] prepared = target.beforeAppend(preparation, command);
     LogEntry.Builder entry = LogEntry.newBuilder();
     if (target == node.stateMachines.application()) {
       entry.setCommand(ByteString.copyFrom(prepared));
@@ -231,7 +212,45 @@ final class CommandIntake {
               .setStateMachine(stateMachine)
               .setCommand(ByteString.copyFrom(prepared)));
     }
-    return entry;
+    return new ClientEntry(entry, preparation.preparedBy);
+  }
+
+  /**
+   * The node's half of the double dispatch with {@link StateMachine#beforeAppend}, one per command:
+   * it remembers who prepared that command, so the answer travels with the entry instead of through
+   * a field of the node. Used under {@code lock} only.
+   */
+  private final class Preparation implements LeaderAppend {
+
+    /** The state machine that prepared the command, {@code null} until one does. */
+    LeaderPreparation preparedBy;
+
+    @Override
+    public byte[] asSubmitted(StateMachine stateMachine, byte[] command) {
+      return command;
+    }
+
+    @Override
+    public byte[] prepared(LeaderPreparation stateMachine, byte[] command) {
+      // Under the lock: true for exactly the position this command is appended at.
+      // And under the state machine's own monitor: the apply thread applies to it
+      // without the Raft lock, and holds that monitor while it does (see
+      // Applier.applyToItsStateMachine), so prepare never sees an apply half done.
+      LeaderPreparation.Leadership leadership =
+          new LeaderPreparation.Leadership(
+              node.store.getCurrentTerm(), node.lastApplied.get() >= node.state.noOpIndex());
+      byte[] prepared;
+      synchronized (stateMachine) {
+        prepared = stateMachine.prepare(leadership, command);
+      }
+      if (prepared == null) {
+        throw new IllegalStateException(
+            stateMachine.getClass().getSimpleName() + ".prepare returned null");
+      }
+      preparedUnderThisLeadership.add(stateMachine);
+      preparedBy = stateMachine;
+      return prepared;
+    }
   }
 
   /** The refusal a witness gives every client-facing call: not here, and where instead if known. */
