@@ -469,7 +469,7 @@ class ThreeNodeClusterTest {
         assertThrows(
             ExecutionException.class,
             () -> leader().promoteLearner("does-not-exist").get(2, TimeUnit.SECONDS));
-    assertInstanceOf(RaftNode.ConfigurationChangeException.class, ex.getCause());
+    assertInstanceOf(ConfigurationChangeException.class, ex.getCause());
   }
 
   /**

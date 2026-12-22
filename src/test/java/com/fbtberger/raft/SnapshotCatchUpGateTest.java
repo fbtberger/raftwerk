@@ -67,7 +67,9 @@ class SnapshotCatchUpGateTest {
     // ahead — 7..12 simply have not reached us yet). commitIndex is capped at 6, so we apply
     // 1..6 — enough to cross the threshold of 5 — yet we are still 6 short of the leader.
     AppendEntriesResponse r1 =
-        follower.handleAppendEntries(batch(1, 6, /*prevIdx*/ 0, /*leaderCommit*/ 12));
+        follower
+            .peerRpcHandler()
+            .handleAppendEntries(batch(1, 6, /*prevIdx*/ 0, /*leaderCommit*/ 12));
     follower.awaitApplyIdle();
     assertTrue(r1.getSuccess());
     assertEquals(6, follower.appliedIndex());
@@ -81,7 +83,9 @@ class SnapshotCatchUpGateTest {
 
     // Batch 2: entries 7..12 arrive; now appliedIndex reaches the leader's committed 12.
     AppendEntriesResponse r2 =
-        follower.handleAppendEntries(batch(7, 12, /*prevIdx*/ 6, /*leaderCommit*/ 12));
+        follower
+            .peerRpcHandler()
+            .handleAppendEntries(batch(7, 12, /*prevIdx*/ 6, /*leaderCommit*/ 12));
     follower.awaitApplyIdle();
     assertTrue(r2.getSuccess());
     assertEquals(12, follower.appliedIndex());

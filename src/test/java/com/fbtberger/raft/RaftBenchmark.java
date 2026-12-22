@@ -76,7 +76,7 @@ public class RaftBenchmark {
 
   @Benchmark
   public AppendEntriesResponse handleAppendEntriesHeartbeat() {
-    return node.handleAppendEntries(heartbeat);
+    return node.peerRpcHandler().handleAppendEntries(heartbeat);
   }
 
   @Benchmark

@@ -72,14 +72,15 @@ class RefusedVoteSaysWhyTest {
     // The transfer flag is set, so the refusal cannot be stickiness -- which is exactly
     // the case that was impossible to tell apart without this line.
     RequestVoteResponse response =
-        node.handleRequestVote(
-            RequestVoteRequest.newBuilder()
-                .setTerm(99)
-                .setCandidateId("n2")
-                .setLastLogIndex(0)
-                .setLastLogTerm(0)
-                .setLeadershipTransfer(true)
-                .build());
+        node.peerRpcHandler()
+            .handleRequestVote(
+                RequestVoteRequest.newBuilder()
+                    .setTerm(99)
+                    .setCandidateId("n2")
+                    .setLastLogIndex(0)
+                    .setLastLogTerm(0)
+                    .setLeadershipTransfer(true)
+                    .build());
 
     assertFalse(response.getVoteGranted(), "a stale candidate must not be elected");
     String said =

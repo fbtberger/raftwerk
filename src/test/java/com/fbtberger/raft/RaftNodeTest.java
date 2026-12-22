@@ -306,7 +306,7 @@ class RaftNodeTest {
                 .setData(com.google.protobuf.ByteString.copyFrom(chunk))
                 .setDone(done)
                 .build();
-        receiver.handleInstallSnapshot(req);
+        receiver.peerRpcHandler().handleInstallSnapshot(req);
         receiver.awaitApplyIdle();
         offset += len;
       }
@@ -330,7 +330,7 @@ class RaftNodeTest {
             .setLastLogIndex(0)
             .setLastLogTerm(0)
             .build();
-    RequestVoteResponse resp = node.handleRequestVote(req);
+    RequestVoteResponse resp = node.peerRpcHandler().handleRequestVote(req);
     assertFalse(resp.getVoteGranted());
   }
 
@@ -346,7 +346,7 @@ class RaftNodeTest {
             .setLastLogIndex(0)
             .setLastLogTerm(0) // behind us
             .build();
-    RequestVoteResponse resp = node.handleRequestVote(req);
+    RequestVoteResponse resp = node.peerRpcHandler().handleRequestVote(req);
     assertFalse(resp.getVoteGranted());
   }
 
@@ -363,7 +363,7 @@ class RaftNodeTest {
             .setPrevLogTerm(0)
             .setLeaderCommit(0)
             .build();
-    AppendEntriesResponse resp = node.handleAppendEntries(req);
+    AppendEntriesResponse resp = node.peerRpcHandler().handleAppendEntries(req);
     node.awaitApplyIdle();
     assertFalse(resp.getSuccess());
   }
@@ -388,7 +388,7 @@ class RaftNodeTest {
             .setPrevLogTerm(999) // wrong term there
             .setLeaderCommit(0)
             .build();
-    AppendEntriesResponse resp = node.handleAppendEntries(req);
+    AppendEntriesResponse resp = node.peerRpcHandler().handleAppendEntries(req);
     node.awaitApplyIdle();
     assertFalse(resp.getSuccess());
   }
@@ -416,7 +416,7 @@ class RaftNodeTest {
               .setPrevLogTerm(0)
               .setLeaderCommit(0)
               .build();
-      AppendEntriesResponse resp = follower.handleAppendEntries(req);
+      AppendEntriesResponse resp = follower.peerRpcHandler().handleAppendEntries(req);
       follower.awaitApplyIdle();
       assertTrue(resp.getSuccess());
       assertEquals(higherTerm, followerStore.getCurrentTerm());
@@ -452,7 +452,7 @@ class RaftNodeTest {
               .addEntries(entry)
               .setLeaderCommit(1)
               .build();
-      AppendEntriesResponse resp = follower.handleAppendEntries(appendReq);
+      AppendEntriesResponse resp = follower.peerRpcHandler().handleAppendEntries(appendReq);
       follower.awaitApplyIdle();
       assertTrue(resp.getSuccess());
     } finally {
@@ -475,15 +475,17 @@ class RaftNodeTest {
               .setTerm(1)
               .setCommand(com.google.protobuf.ByteString.copyFromUtf8("SET a old"))
               .build();
-      follower.handleAppendEntries(
-          AppendEntriesRequest.newBuilder()
-              .setTerm(1)
-              .setLeaderId("leader")
-              .setPrevLogIndex(0)
-              .setPrevLogTerm(0)
-              .addEntries(original)
-              .setLeaderCommit(0)
-              .build());
+      follower
+          .peerRpcHandler()
+          .handleAppendEntries(
+              AppendEntriesRequest.newBuilder()
+                  .setTerm(1)
+                  .setLeaderId("leader")
+                  .setPrevLogIndex(0)
+                  .setPrevLogTerm(0)
+                  .addEntries(original)
+                  .setLeaderCommit(0)
+                  .build());
 
       // Now send a conflicting entry at index 1 with term 2
       LogEntry conflict =
@@ -493,15 +495,17 @@ class RaftNodeTest {
               .setCommand(com.google.protobuf.ByteString.copyFromUtf8("SET a new"))
               .build();
       AppendEntriesResponse resp =
-          follower.handleAppendEntries(
-              AppendEntriesRequest.newBuilder()
-                  .setTerm(2)
-                  .setLeaderId("leader")
-                  .setPrevLogIndex(0)
-                  .setPrevLogTerm(0)
-                  .addEntries(conflict)
-                  .setLeaderCommit(0)
-                  .build());
+          follower
+              .peerRpcHandler()
+              .handleAppendEntries(
+                  AppendEntriesRequest.newBuilder()
+                      .setTerm(2)
+                      .setLeaderId("leader")
+                      .setPrevLogIndex(0)
+                      .setPrevLogTerm(0)
+                      .addEntries(conflict)
+                      .setLeaderCommit(0)
+                      .build());
       assertTrue(resp.getSuccess());
       assertEquals(2, followerStore.getLogEntry(1).getTerm());
     } finally {
@@ -529,7 +533,7 @@ class RaftNodeTest {
               .setLastLogIndex(0)
               .setLastLogTerm(0)
               .build();
-      PreVoteResponse resp = follower.handlePreVote(req);
+      PreVoteResponse resp = follower.peerRpcHandler().handlePreVote(req);
       assertTrue(resp.getVoteGranted());
     } finally {
       follower.shutdown();
@@ -539,14 +543,15 @@ class RaftNodeTest {
   @Test
   void preVoteDeniedWhenLeaderIsActive() throws Exception {
     long term = store.getCurrentTerm();
-    node.handleAppendEntries(
-        AppendEntriesRequest.newBuilder()
-            .setTerm(term)
-            .setLeaderId("n1")
-            .setPrevLogIndex(0)
-            .setPrevLogTerm(0)
-            .setLeaderCommit(0)
-            .build());
+    node.peerRpcHandler()
+        .handleAppendEntries(
+            AppendEntriesRequest.newBuilder()
+                .setTerm(term)
+                .setLeaderId("n1")
+                .setPrevLogIndex(0)
+                .setPrevLogTerm(0)
+                .setLeaderCommit(0)
+                .build());
 
     PreVoteRequest req =
         PreVoteRequest.newBuilder()
@@ -555,7 +560,7 @@ class RaftNodeTest {
             .setLastLogIndex(100)
             .setLastLogTerm(100)
             .build();
-    PreVoteResponse resp = node.handlePreVote(req);
+    PreVoteResponse resp = node.peerRpcHandler().handlePreVote(req);
     assertFalse(resp.getVoteGranted());
   }
 
@@ -568,7 +573,7 @@ class RaftNodeTest {
             .setLastLogIndex(0)
             .setLastLogTerm(0)
             .build();
-    PreVoteResponse resp = node.handlePreVote(req);
+    PreVoteResponse resp = node.peerRpcHandler().handlePreVote(req);
     assertFalse(resp.getVoteGranted());
   }
 
@@ -584,7 +589,7 @@ class RaftNodeTest {
             .setLastLogIndex(0)
             .setLastLogTerm(0)
             .build();
-    PreVoteResponse resp = node.handlePreVote(req);
+    PreVoteResponse resp = node.peerRpcHandler().handlePreVote(req);
     assertFalse(resp.getVoteGranted());
   }
 
@@ -610,7 +615,7 @@ class RaftNodeTest {
               .setData(com.google.protobuf.ByteString.copyFromUtf8("garbage"))
               .setDone(false)
               .build();
-      InstallSnapshotResponse resp = receiver.handleInstallSnapshot(badOffset);
+      InstallSnapshotResponse resp = receiver.peerRpcHandler().handleInstallSnapshot(badOffset);
       receiver.awaitApplyIdle();
       assertNotNull(resp);
       assertEquals(0, receiver.snapshotIndex());
@@ -734,7 +739,8 @@ class RaftNodeTest {
             .setData(com.google.protobuf.ByteString.EMPTY)
             .setDone(true)
             .build();
-    com.fbtberger.raft.proto.InstallSnapshotResponse resp = node.handleInstallSnapshot(req);
+    com.fbtberger.raft.proto.InstallSnapshotResponse resp =
+        node.peerRpcHandler().handleInstallSnapshot(req);
     assertTrue(resp.getTerm() > 0);
   }
 
@@ -920,7 +926,7 @@ class RaftNodeTest {
             .setData(com.google.protobuf.ByteString.copyFrom(packed))
             .setDone(true)
             .build();
-    target.handleInstallSnapshot(req);
+    target.peerRpcHandler().handleInstallSnapshot(req);
     target.awaitApplyIdle();
   }
 }

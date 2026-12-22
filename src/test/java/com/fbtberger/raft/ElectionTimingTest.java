@@ -105,7 +105,8 @@ class ElectionTimingTest {
     node = node(config, nanos::get, new Random());
 
     assertTrue(
-        node.handleAppendEntries(
+        node.peerRpcHandler()
+            .handleAppendEntries(
                 AppendEntriesRequest.newBuilder()
                     .setTerm(1)
                     .setLeaderId("n2")
@@ -139,7 +140,8 @@ class ElectionTimingTest {
   // ---- helpers ----------------------------------------------------------------------
 
   private boolean preVoteFromN3() {
-    return node.handlePreVote(
+    return node.peerRpcHandler()
+        .handlePreVote(
             PreVoteRequest.newBuilder()
                 .setCandidateId("n3")
                 .setTerm(2)

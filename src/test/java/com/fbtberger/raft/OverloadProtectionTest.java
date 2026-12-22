@@ -75,8 +75,8 @@ class OverloadProtectionTest {
     for (CompletableFuture<byte[]> refused : List.of(fourth, tagged)) {
       ExecutionException failure =
           assertThrows(ExecutionException.class, () -> refused.get(1, TimeUnit.SECONDS));
-      RaftNode.OverloadedException overloaded =
-          assertInstanceOf(RaftNode.OverloadedException.class, failure.getCause());
+      OverloadedException overloaded =
+          assertInstanceOf(OverloadedException.class, failure.getCause());
       assertTrue(overloaded.retryAfterMs > 0);
     }
     assertEquals(
@@ -122,7 +122,7 @@ class OverloadProtectionTest {
 
     ExecutionException failure =
         assertThrows(ExecutionException.class, () -> third.get(1, TimeUnit.SECONDS));
-    assertInstanceOf(RaftNode.OverloadedException.class, failure.getCause());
+    assertInstanceOf(OverloadedException.class, failure.getCause());
     assertFalse(first.isDone());
     assertFalse(second.isDone());
     assertEquals(1.0, registry.get("raft.client.overloaded").tag("kind", "read").counter().count());
@@ -165,12 +165,12 @@ class OverloadProtectionTest {
     SubmitResponse refusedWrite = submit.get(1, TimeUnit.SECONDS);
     assertFalse(refusedWrite.getSuccess());
     assertTrue(refusedWrite.getOverloaded());
-    assertEquals(RaftNode.OverloadedException.RETRY_AFTER_MS, refusedWrite.getRetryAfterMs());
+    assertEquals(OverloadedException.RETRY_AFTER_MS, refusedWrite.getRetryAfterMs());
     assertTrue(
         refusedWrite.getLeaderHint().isEmpty(), "there is nowhere else to go: this IS the leader");
     QueryResponse refusedRead = query.get(1, TimeUnit.SECONDS);
     assertTrue(refusedRead.getOverloaded());
-    assertEquals(RaftNode.OverloadedException.RETRY_AFTER_MS, refusedRead.getRetryAfterMs());
+    assertEquals(OverloadedException.RETRY_AFTER_MS, refusedRead.getRetryAfterMs());
   }
 
   @Test

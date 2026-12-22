@@ -258,8 +258,7 @@ final class Applier {
         }
         case STALE -> {
           result = null;
-          refusal =
-              new RaftNode.StaleClientRequestException(entry.getClientId(), entry.getSequence());
+          refusal = RaftNode.staleClientRequest(entry.getClientId(), entry.getSequence());
           node.metrics.clientDuplicate();
         }
         default -> {

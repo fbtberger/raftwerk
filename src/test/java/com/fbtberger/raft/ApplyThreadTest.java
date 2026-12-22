@@ -51,18 +51,19 @@ class ApplyThreadTest {
     node = new RaftNode(config("f1", true), new InMemoryStorage(), sm, addr -> null, noop());
     sm.node = node;
 
-    assertTrue(node.handleAppendEntries(batch(1, 3, 0, 3)).getSuccess());
+    assertTrue(node.peerRpcHandler().handleAppendEntries(batch(1, 3, 0, 3)).getSuccess());
     assertTrue(sm.entered.await(2, TimeUnit.SECONDS), "the apply thread takes the first entry");
 
     // The first apply is stuck. Before, it was stuck inside handleAppendEntries, under the
     // lock every other RPC needs; now the next AppendEntries and a vote go straight through.
     CompletableFuture<Boolean> next =
         CompletableFuture.supplyAsync(
-            () -> node.handleAppendEntries(batch(4, 5, 3, 5)).getSuccess());
+            () -> node.peerRpcHandler().handleAppendEntries(batch(4, 5, 3, 5)).getSuccess());
     CompletableFuture<Long> vote =
         CompletableFuture.supplyAsync(
             () ->
-                node.handleRequestVote(
+                node.peerRpcHandler()
+                    .handleRequestVote(
                         RequestVoteRequest.newBuilder()
                             .setTerm(1)
                             .setCandidateId("other1")
@@ -92,7 +93,7 @@ class ApplyThreadTest {
     node = new RaftNode(config("f1", true), new InMemoryStorage(), sm, addr -> null, noop());
     sm.node = node;
 
-    assertTrue(node.handleAppendEntries(batch(1, 4, 0, 4)).getSuccess());
+    assertTrue(node.peerRpcHandler().handleAppendEntries(batch(1, 4, 0, 4)).getSuccess());
     node.awaitApplied(4).get(2, TimeUnit.SECONDS);
 
     assertEquals(List.of(1L, 2L, 3L, 4L), sm.indexes);
@@ -115,7 +116,7 @@ class ApplyThreadTest {
     node.shutdown();
 
     ExecutionException failed = assertThrows(ExecutionException.class, never::get);
-    assertInstanceOf(RaftNode.FollowerReadException.class, failed.getCause());
+    assertInstanceOf(FollowerReadException.class, failed.getCause());
     node = null;
   }
 

@@ -73,8 +73,9 @@ class FollowerReadTest {
             RaftMetrics.noop());
     if (leaderId != null) {
       AppendEntriesResponse heard =
-          node.handleAppendEntries(
-              AppendEntriesRequest.newBuilder().setTerm(1).setLeaderId(leaderId).build());
+          node.peerRpcHandler()
+              .handleAppendEntries(
+                  AppendEntriesRequest.newBuilder().setTerm(1).setLeaderId(leaderId).build());
       assertTrue(heard.getSuccess());
       assertEquals(leaderId, node.currentLeaderId());
     }
@@ -93,7 +94,7 @@ class FollowerReadTest {
 
     Throwable cause = causeOf(orphan.queryAnyRole(GET));
 
-    assertInstanceOf(RaftNode.NotLeaderException.class, cause);
+    assertInstanceOf(NotLeaderException.class, cause);
   }
 
   @Test
@@ -119,8 +120,8 @@ class FollowerReadTest {
 
     Throwable cause = causeOf(follower.queryAnyRole(GET));
 
-    assertInstanceOf(RaftNode.NotLeaderException.class, cause);
-    assertEquals("f3", ((RaftNode.NotLeaderException) cause).leaderHint);
+    assertInstanceOf(NotLeaderException.class, cause);
+    assertEquals("f3", ((NotLeaderException) cause).leaderHint);
   }
 
   @Test
@@ -139,7 +140,7 @@ class FollowerReadTest {
         () -> read.get(300, TimeUnit.MILLISECONDS),
         "the read was answered before the follower had applied up to the read index");
     Throwable cause = causeOf(read);
-    assertInstanceOf(RaftNode.FollowerReadException.class, cause);
+    assertInstanceOf(FollowerReadException.class, cause);
     assertTrue(cause.getMessage().contains("50"), cause.getMessage());
   }
 
@@ -164,6 +165,7 @@ class FollowerReadTest {
 
     ReadIndexResponse response =
         follower
+            .peerRpcHandler()
             .handleReadIndex(ReadIndexRequest.newBuilder().setRequesterId("f3").build())
             .get(1, TimeUnit.SECONDS);
 
@@ -186,10 +188,12 @@ class FollowerReadTest {
     Await.until("the single node to lead", 5_000, () -> node.role() == ServerRole.LEADER);
 
     ReadIndexResponse stranger =
-        node.handleReadIndex(ReadIndexRequest.newBuilder().setRequesterId("nobody").build())
+        node.peerRpcHandler()
+            .handleReadIndex(ReadIndexRequest.newBuilder().setRequesterId("nobody").build())
             .get(1, TimeUnit.SECONDS);
     ReadIndexResponse member =
-        node.handleReadIndex(ReadIndexRequest.newBuilder().setRequesterId("solo").build())
+        node.peerRpcHandler()
+            .handleReadIndex(ReadIndexRequest.newBuilder().setRequesterId("solo").build())
             .get(1, TimeUnit.SECONDS);
 
     assertFalse(stranger.getSuccess());

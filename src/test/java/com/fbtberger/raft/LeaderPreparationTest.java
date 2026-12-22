@@ -255,14 +255,15 @@ class LeaderPreparationTest {
     events.clear();
 
     long termAsLeader = store.getCurrentTerm();
-    node.handleAppendEntries(
-        com.fbtberger.raft.proto.AppendEntriesRequest.newBuilder()
-            .setTerm(store.getCurrentTerm() + 1)
-            .setLeaderId("n1")
-            .setPrevLogIndex(0)
-            .setPrevLogTerm(0)
-            .setLeaderCommit(0)
-            .build());
+    node.peerRpcHandler()
+        .handleAppendEntries(
+            com.fbtberger.raft.proto.AppendEntriesRequest.newBuilder()
+                .setTerm(store.getCurrentTerm() + 1)
+                .setLeaderId("n1")
+                .setPrevLogIndex(0)
+                .setPrevLogTerm(0)
+                .setLeaderCommit(0)
+                .build());
 
     // Alone in its cluster the node is elected again at once, so its role says nothing;
     // that it stepped down shows in the term and in what the state machine was told.
@@ -277,14 +278,15 @@ class LeaderPreparationTest {
     startLeader(store, new TracingStateMachine(events, store, false));
 
     long termAsLeader = store.getCurrentTerm();
-    node.handleAppendEntries(
-        com.fbtberger.raft.proto.AppendEntriesRequest.newBuilder()
-            .setTerm(store.getCurrentTerm() + 1)
-            .setLeaderId("n1")
-            .setPrevLogIndex(0)
-            .setPrevLogTerm(0)
-            .setLeaderCommit(0)
-            .build());
+    node.peerRpcHandler()
+        .handleAppendEntries(
+            com.fbtberger.raft.proto.AppendEntriesRequest.newBuilder()
+                .setTerm(store.getCurrentTerm() + 1)
+                .setLeaderId("n1")
+                .setPrevLogIndex(0)
+                .setPrevLogTerm(0)
+                .setLeaderCommit(0)
+                .build());
 
     assertTrue(store.getCurrentTerm() > termAsLeader);
     assertTrue(events.isEmpty());
@@ -355,8 +357,8 @@ class LeaderPreparationTest {
             ExecutionException.class,
             () -> node.submitCommand(utf8("x"), "client-1", 1, 0).get(2, TimeUnit.SECONDS));
 
-    assertInstanceOf(RaftNode.NotLeaderException.class, without.getCause());
-    assertInstanceOf(RaftNode.NotLeaderException.class, with.getCause());
+    assertInstanceOf(NotLeaderException.class, without.getCause());
+    assertInstanceOf(NotLeaderException.class, with.getCause());
   }
 
   @Test

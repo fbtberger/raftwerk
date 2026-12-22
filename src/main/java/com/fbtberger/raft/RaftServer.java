@@ -178,7 +178,7 @@ public final class RaftServer {
 
   /** Package-private for the same reason as {@link #runCli}: so it can be asked. */
   static String describe(Throwable cause) {
-    if (cause instanceof RaftNode.NotLeaderException nle) {
+    if (cause instanceof NotLeaderException nle) {
       return "not leader; try "
           + (nle.leaderHint != null ? nle.leaderHint : "(unknown leader, retry shortly)");
     }

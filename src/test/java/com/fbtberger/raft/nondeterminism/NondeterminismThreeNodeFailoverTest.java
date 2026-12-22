@@ -7,6 +7,7 @@ package com.fbtberger.raft.nondeterminism;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fbtberger.raft.InMemoryStorage;
+import com.fbtberger.raft.NotLeaderException;
 import com.fbtberger.raft.RaftConfig;
 import com.fbtberger.raft.RaftMetrics;
 import com.fbtberger.raft.RaftNode;
@@ -243,7 +244,7 @@ class NondeterminismThreeNodeFailoverTest {
         try {
           return live.get(id).submitCommand(stateMachine, command).get(5, TimeUnit.SECONDS);
         } catch (ExecutionException e) {
-          if (!(e.getCause() instanceof RaftNode.NotLeaderException)) {
+          if (!(e.getCause() instanceof NotLeaderException)) {
             throw e;
           }
         }

@@ -144,7 +144,7 @@ class StateMachineMoveTest {
     batch.addEntries(named(4, ALICE, utf8("dinner")));
     batch.addEntries(named(5, StateMachineCatalog.NAME, StateMachineCatalog.retire(ALICE, "g2")));
 
-    assertTrue(follower.handleAppendEntries(batch.build()).getSuccess());
+    assertTrue(follower.peerRpcHandler().handleAppendEntries(batch.build()).getSuccess());
     follower.awaitApplyIdle();
     assertEquals(5, follower.appliedIndex());
     assertEquals(List.of("lunch"), calendars.of(ALICE).applied);

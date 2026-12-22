@@ -111,7 +111,7 @@ class ElectionFixesTest {
     node.start();
     int bootTimeout = node.lastArmedElectionTimeoutMs;
 
-    node.handleAppendEntries(heartbeatFrom("n2", 1));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n2", 1));
 
     assertTrue(
         node.lastArmedElectionTimeoutMs >= ELECTION_TIMEOUT_MIN_MS
@@ -135,7 +135,7 @@ class ElectionFixesTest {
     node.startElection();
     assertEquals(ServerRole.LEADER, node.role(), "precondition: the node should have won");
 
-    PreVoteResponse response = node.handlePreVote(upToDatePreVoteFrom("n2"));
+    PreVoteResponse response = node.peerRpcHandler().handlePreVote(upToDatePreVoteFrom("n2"));
 
     assertFalse(response.getVoteGranted());
   }
@@ -148,9 +148,9 @@ class ElectionFixesTest {
   @Test
   void aHeartbeatedFollowerRefusesOnTheTimestamp() {
     boot();
-    node.handleAppendEntries(heartbeatFrom("n3", 1));
+    node.peerRpcHandler().handleAppendEntries(heartbeatFrom("n3", 1));
 
-    PreVoteResponse response = node.handlePreVote(upToDatePreVoteFrom("n2"));
+    PreVoteResponse response = node.peerRpcHandler().handlePreVote(upToDatePreVoteFrom("n2"));
 
     assertFalse(
         response.getVoteGranted(), "a follower in contact with a leader denies on the timestamp");

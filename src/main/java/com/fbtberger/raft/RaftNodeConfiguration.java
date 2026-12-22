@@ -238,7 +238,7 @@ public class RaftNodeConfiguration {
     GrpcTransportServer server =
         new GrpcTransportServer(
             config.selfPort(),
-            raftNode,
+            raftNode.peerRpcHandler(),
             config.tlsConfig(),
             List.of(ServerInterceptors.intercept(clientService, clientAuth)));
     server.start();

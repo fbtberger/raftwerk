@@ -102,7 +102,7 @@ final class CommandIntake {
       LeaderState leader;
       try {
         leader = admitLocked();
-      } catch (RaftNode.OverloadedException e) {
+      } catch (OverloadedException e) {
         return node.failedFuture(e);
       } catch (RuntimeException e) {
         node.metrics.clientRejected();
@@ -129,8 +129,8 @@ final class CommandIntake {
    * over, and not overloaded. Caller must hold {@code lock}.
    *
    * @return the leader state to append under
-   * @throws RaftNode.NotLeaderException if this node may not take the command, naming where to go
-   * @throws RaftNode.OverloadedException if too many commands wait for their commit (counted)
+   * @throws NotLeaderException if this node may not take the command, naming where to go
+   * @throws OverloadedException if too many commands wait for their commit (counted)
    */
   LeaderState admitLocked() {
     if (node.witness) {
@@ -138,13 +138,13 @@ final class CommandIntake {
     }
     LeaderState leader = node.state.asLeader();
     if (leader == null) {
-      throw new RaftNode.NotLeaderException(node.currentLeaderId);
+      throw RaftNode.notLeader(node.currentLeaderId);
     }
     if (leader.transferTarget() != null) {
-      throw new RaftNode.NotLeaderException(leader.transferTarget());
+      throw RaftNode.notLeader(leader.transferTarget());
     }
     if (overloadedWithWritesLocked()) {
-      throw new RaftNode.OverloadedException("commands", node.pendingClientRequests.size());
+      throw RaftNode.overloaded("commands", node.pendingClientRequests.size());
     }
     return leader;
   }
@@ -254,9 +254,9 @@ final class CommandIntake {
   }
 
   /** The refusal a witness gives every client-facing call: not here, and where instead if known. */
-  RaftNode.NotLeaderException witnessRefusalLocked() {
+  NotLeaderException witnessRefusalLocked() {
     String leader = node.currentLeaderId;
-    return new RaftNode.NotLeaderException(
+    return RaftNode.notLeader(
         node.config.selfId().equals(leader) ? node.state.transferTarget() : leader);
   }
 
