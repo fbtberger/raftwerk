@@ -77,7 +77,7 @@ class RaftClientFollowerReadTest {
       GrpcTransportServer server =
           new GrpcTransportServer(
               ports.get(id),
-              node,
+              node.peerRpcHandler(),
               TlsConfig.disabled(),
               List.of(new RaftClientGrpcService(node).bindService()));
       server.start();

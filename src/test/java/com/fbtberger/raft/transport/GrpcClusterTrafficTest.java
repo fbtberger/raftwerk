@@ -163,7 +163,7 @@ class GrpcClusterTrafficTest {
               },
               RaftMetrics.noop());
       nodes.put(e.getKey(), node);
-      handlers.get(e.getKey()).delegate = node;
+      handlers.get(e.getKey()).delegate = node.peerRpcHandler();
     }
 
     nodes.values().forEach(RaftNode::start);

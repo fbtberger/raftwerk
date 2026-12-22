@@ -139,7 +139,7 @@ class OneVoterMoveTest {
     nodes.add(node);
     servers.add(
         InProcessServerBuilder.forName(listenOn)
-            .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
             .build()
             .start());
     node.start();

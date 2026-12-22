@@ -62,7 +62,7 @@ class RaftClientGrpcServiceTest {
     grpcServer =
         InProcessServerBuilder.forName(SERVER_NAME)
             .directExecutor()
-            .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
             .addService(clientService)
             .build()
             .start();

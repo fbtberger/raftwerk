@@ -207,7 +207,7 @@ class NondeterminismThreeNodeFailoverTest {
     servers.put(
         id,
         InProcessServerBuilder.forName(peers.get(id))
-            .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
             .build()
             .start());
     everStarted.add(node);

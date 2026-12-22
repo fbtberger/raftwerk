@@ -116,7 +116,7 @@ class ThreeNodeClusterTest {
 
       Server srv =
           InProcessServerBuilder.forName(address)
-              .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+              .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
               .build()
               .start();
       grpcServers.put(id, srv);
@@ -502,7 +502,7 @@ class ThreeNodeClusterTest {
 
     Server srv =
         InProcessServerBuilder.forName(address)
-            .addService(new GrpcTransportServer.RaftServiceAdapter(node))
+            .addService(new GrpcTransportServer.RaftServiceAdapter(node.peerRpcHandler()))
             .build()
             .start();
     grpcServers.put(id, srv);

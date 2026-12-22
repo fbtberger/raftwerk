@@ -9,7 +9,7 @@ const { chromium } = require('playwright');
   await p.goto('file://' + process.argv[2], { waitUntil: 'networkidle' });
   await p.pdf({ path: process.argv[3], format: 'A4', printBackground: true, displayHeaderFooter: true,
     headerTemplate: '<div></div>',
-    footerTemplate: '<div style="font-size:7pt;color:#667;width:100%;padding:0 18mm;display:flex;justify-content:space-between;font-family:Liberation Sans,Arial"><span>© 2026 fbt Berger · Raftwerk System Architecture 1.7</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>',
+    footerTemplate: '<div style="font-size:7pt;color:#667;width:100%;padding:0 18mm;display:flex;justify-content:space-between;font-family:Liberation Sans,Arial"><span>© 2026 fbt Berger · Raftwerk System Architecture 1.8</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>',
     margin: { top: '18mm', bottom: '18mm', left: '18mm', right: '18mm' } });
   await b.close();
 })();

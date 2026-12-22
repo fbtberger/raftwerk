@@ -22,9 +22,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * The public API of the node (decision D20): the exceptions are top-level classes, the peer RPCs
- * have their own handler, and code written against the old names keeps working until they are
- * removed.
+ * The public API of the node (decision D20): the exceptions are top-level classes and the peer RPCs
+ * have their own handler; the node itself is no {@link RaftRpcHandler}.
  */
 class PublicApiTest {
 
@@ -38,7 +37,7 @@ class PublicApiTest {
   }
 
   @Test
-  void aRefusalIsCaughtByTheNewNameAndByTheOldOne() {
+  void aRefusalComesAsTheTopLevelException() {
     node = follower();
 
     ExecutionException refused =
@@ -46,28 +45,7 @@ class PublicApiTest {
             ExecutionException.class,
             () -> node.submitCommand(new byte[] {1}).get(2, TimeUnit.SECONDS));
 
-    NotLeaderException notLeader = assertInstanceOf(NotLeaderException.class, refused.getCause());
-    assertTrue(isOldName(notLeader), "code that catches RaftNode.NotLeaderException still sees it");
-  }
-
-  @SuppressWarnings("removal")
-  private static boolean isOldName(RuntimeException e) {
-    return e instanceof RaftNode.NotLeaderException;
-  }
-
-  @Test
-  @SuppressWarnings("removal")
-  void everyOldNameIsTheNewTypeUnderAnotherName() {
-    assertInstanceOf(NotLeaderException.class, new RaftNode.NotLeaderException("n2"));
-    assertInstanceOf(OverloadedException.class, new RaftNode.OverloadedException("commands", 3));
-    assertInstanceOf(
-        StaleClientRequestException.class, new RaftNode.StaleClientRequestException("c", 1));
-    assertInstanceOf(FollowerReadException.class, new RaftNode.FollowerReadException("x"));
-    assertInstanceOf(
-        ConfigurationChangeException.class, new RaftNode.ConfigurationChangeException("x"));
-    assertEquals("n2", new RaftNode.NotLeaderException("n2").leaderHint);
-    assertEquals(
-        OverloadedException.RETRY_AFTER_MS, new RaftNode.OverloadedException("x", 1).retryAfterMs);
+    assertInstanceOf(NotLeaderException.class, refused.getCause());
   }
 
   @Test
@@ -97,7 +75,7 @@ class PublicApiTest {
                     .build())
             .getTerm();
     assertEquals(0, term);
-    assertFalse(handler instanceof RaftNode);
+    assertFalse(RaftRpcHandler.class.isAssignableFrom(RaftNode.class), "the node is no handler");
   }
 
   private static RaftNode follower() {
