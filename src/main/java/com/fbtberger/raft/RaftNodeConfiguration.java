@@ -77,8 +77,8 @@ public class RaftNodeConfiguration {
    * The storage backend. {@code raft.storage.type} = {@code wal} (default) | {@code bdb} | {@code
    * memory}.
    *
-   * <p>Was a hard-coded {@code new BerkeleyDbStorage(...)}; v113 made it a property. The default is
-   * the segmented WAL (see {@link RaftStorageFactory} for the history and the benchmarks).
+   * <p>Was a hard-coded {@code new BerkeleyDbStorage(...)} once; now it is a property. The default
+   * is the segmented WAL (see {@link RaftStorageFactory} for the history and the benchmarks).
    * Selecting a backend migrates from the other one first if that one's log is further ahead — the
    * on-disk log plus the latest snapshot ARE the persistence, so a backend swap without a migration
    * is data loss dressed up as a config change.

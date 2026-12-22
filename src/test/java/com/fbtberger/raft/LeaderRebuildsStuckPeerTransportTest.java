@@ -28,7 +28,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v117 — a leader whose transport to a peer has gone into a persistent io-failure must discard that
+ * A leader whose transport to a peer has gone into a persistent io-failure must discard that
  * transport and build a fresh one, instead of hammering the dead channel forever.
  *
  * <h2>The bug this pins down</h2>

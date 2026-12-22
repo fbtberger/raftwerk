@@ -112,7 +112,7 @@ class StorageMigrationTest {
   }
 
   /**
-   * THE TRAP v113 SET, and the reason for v115.
+   * THE TRAP that making the backend a property set, and the reason for the migration rule.
    *
    * <p>Once a node has run on the WAL, the {@code .jdb} files are frozen at the moment of the first
    * migration. A naive "switch back to bdb" would load that stale log — <b>on all five nodes at

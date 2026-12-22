@@ -78,7 +78,7 @@ public final class RaftNode implements RaftRpcHandler {
   /**
    * How many ordinary election timeouts a node waits before its <em>first</em> campaign after
    * {@link #start()}. Only the first timer is scaled; once anything resets the timer -- which any
-   * heartbeat does -- the node is on the normal 150-300 ms schedule.
+   * heartbeat does -- the node is on the normal election timeout ({@link ElectionTiming}).
    *
    * <p>Six, because a restarting node campaigned before the incumbent's transport had reconnected
    * to it and took the leadership away from a leader that was perfectly healthy (issue #2, the
@@ -139,14 +139,14 @@ public final class RaftNode implements RaftRpcHandler {
   // Moved by the apply thread only, and only after the state machine holds the entry's effect.
   final AppliedIndex lastApplied = new AppliedIndex(0);
 
-  // v101 — replication diagnostics. Until now BOTH ways a peer can fall out of
+  // Replication diagnostics. Once BOTH ways a peer can fall out of
   // replication were silent: a missing transport made replicateTo() return without a
   // word, and a failed AppendEntries future was swallowed in whenComplete(). A follower
   // could therefore sit at a stale index for hours with nothing in any log to show for
   // it (seen on kwatro-1: log stuck at 336, state machine empty, leader silent).
   private final Map<String, Long> peerLastFailureLogMs = new ConcurrentHashMap<>();
   final Map<String, String> peerLastFailure = new ConcurrentHashMap<>();
-  // v117 — consecutive replication transport failures per peer. A plain gRPC channel that has
+  // Consecutive replication transport failures per peer. A plain gRPC channel that has
   // gone into a persistent io-failure against a peer which was recreated (new container / new
   // IP) does not reliably re-resolve and reconnect on its own — it can hammer the dead
   // connection indefinitely while the peer sits at a stale index (the "learner stuck at 0,
@@ -161,9 +161,7 @@ public final class RaftNode implements RaftRpcHandler {
   static final long REBUILD_COOLDOWN_MS = 2_000;
   volatile long lastReplicationStatusLogMs = 0;
 
-  /**
-   * Highest commitIndex the leader has told us about — lets a follower know it is behind (v105).
-   */
+  /** Highest commitIndex the leader has told us about — lets a follower know it is behind. */
   volatile long leaderCommitSeen = 0;
 
   private static final long FAILURE_LOG_THROTTLE_MS = 5_000;
@@ -237,7 +235,7 @@ public final class RaftNode implements RaftRpcHandler {
 
   private ScheduledFuture<?> electionTimer;
 
-  // v119 -- staleness guard for the election timer.
+  // Staleness guard for the election timer.
   //
   // ScheduledFuture.cancel(false) does NOT stop a task that has already begun
   // running, and a scheduled startElection() that is blocked on lock.lock() has
@@ -372,7 +370,7 @@ public final class RaftNode implements RaftRpcHandler {
             + store.getSnapshotIndex()
             + ", configuration="
             + currentConfiguration.keySet());
-    // v122: treat startup as leader contact for stickiness purposes. The field initialises to
+    // Treat startup as leader contact for stickiness purposes. The field initialises to
     // NEVER, i.e. "never heard from a leader", so a node that had only just come up granted
     // (pre-)votes to anyone before it had any chance to hear from the incumbent. During a
     // rolling restart that is the second grant. This does NOT delay our own campaign -- the
@@ -529,7 +527,7 @@ public final class RaftNode implements RaftRpcHandler {
    *     check -- see {@link #handleRequestVote}.
    */
   void startRealElection(long newTerm, boolean leadershipTransfer) {
-    // v119: two independent ways in, both of which can arrive late.
+    // Two independent ways in, both of which can arrive late.
     //
     //  * a leader may not campaign (RoleState#mayCampaign) -- it already won a term;
     //    bumping it now would discard its own no-op and every client entry accepted
@@ -557,7 +555,7 @@ public final class RaftNode implements RaftRpcHandler {
           currentLeaderId = config.selfId();
           metrics.electionWon();
           log("elected LEADER for term " + store.getCurrentTerm());
-          // v119: cancel(false) cannot stop an election task that is already running
+          // cancel(false) cannot stop an election task that is already running
           // and merely waiting for this lock. Moving the epoch makes such a task abort
           // when it finally gets in. Without this, a task scheduled a moment before we
           // won would proceed to run a full PreVote round for term+1 and unseat us.
@@ -624,7 +622,7 @@ public final class RaftNode implements RaftRpcHandler {
     // it, as a follower and as a candidate, until an entry says otherwise. Clearing it here
     // let a node that had merely seen a higher term campaign on a majority of C_new alone.
     metrics.stepDown();
-    // v119: this used to be entirely silent -- only metrics.stepDown() recorded it.
+    // This used to be entirely silent -- only metrics.stepDown() recorded it.
     // A step-down is the single most load-bearing event when reading an election
     // trace, and its absence from the log was read (in issue B) as proof that no
     // step-down had happened. Absence of a log line was never evidence of absence.
@@ -689,7 +687,7 @@ public final class RaftNode implements RaftRpcHandler {
     try {
       long currentTerm = store.getCurrentTerm();
 
-      // v125 (§4.2.3): while we still hear from a leader, ignore the request outright --
+      // §4.2.3: while we still hear from a leader, ignore the request outright --
       // BEFORE adopting its term. Denying the vote but adopting the term would be no
       // protection at all: the term bump alone deposes our leader and forces a fresh
       // election, which is the disruption stickiness exists to prevent. The PreVote handler
@@ -737,7 +735,7 @@ public final class RaftNode implements RaftRpcHandler {
       // Say why. This return was silent, and on 2026-11-25 that silence cost an hour on
       // a cluster where a leadership transfer kept failing: the target campaigned, every
       // voter adopted its term, nobody granted it anything, and no node anywhere recorded
-      // a reason. The PreVote handler learned this in v122 (issue #2) -- "the one side
+      // a reason. The PreVote handler learned this from issue #2 -- "the one side
       // that knows the reason was the silent one" -- and RequestVote never did.
       log(
           "denied vote to "
@@ -788,10 +786,10 @@ public final class RaftNode implements RaftRpcHandler {
    * functioning cluster -- especially a partitioned node whose term inflated while isolated. The
    * answer is the role's ({@link RoleState#hasLeaderContact()}): a leader has contact with itself.
    *
-   * <p>v122: before a leader counted as having contact, {@code lastLeaderContactMs} -- only ever
-   * written by {@link #handleAppendEntries}, which a leader never receives -- read as frozen on the
-   * leader, stickiness was permanently false on exactly the one node whose refusal matters most,
-   * and the leader's grant alone was enough to unseat it (issue #2).
+   * <p>Before a leader counted as having contact, {@code lastLeaderContactMs} -- only ever written
+   * by {@link #handleAppendEntries}, which a leader never receives -- read as frozen on the leader,
+   * stickiness was permanently false on exactly the one node whose refusal matters most, and the
+   * leader's grant alone was enough to unseat it (issue #2).
    */
   private boolean hasLeaderStickiness() {
     return state.hasLeaderContact();
@@ -817,7 +815,7 @@ public final class RaftNode implements RaftRpcHandler {
       boolean logOk = isLogAtLeastAsUpToDate(request.getLastLogIndex(), request.getLastLogTerm());
       boolean sticky = hasLeaderStickiness();
       boolean grant = logOk && !sticky;
-      // v122: say who asked, what we answered, and why. Issue #2 could name the granting
+      // Say who asked, what we answered, and why. Issue #2 could name the granting
       // peer only by elimination, because the responder logged nothing at all -- the one
       // side that knows the reason was the silent one.
       log(
@@ -917,10 +915,10 @@ public final class RaftNode implements RaftRpcHandler {
   // ------------------------------------------------------------------
 
   /**
-   * Discards a peer's cached transport and builds a fresh one (§v117). A new channel performs a
-   * fresh DNS resolution and a fresh connection, healing a channel stuck against a peer that has
-   * been recreated. Caller must hold {@code lock}. No-op if the peer is no longer a replication
-   * target (its address is gone from every configuration map).
+   * Discards a peer's cached transport and builds a fresh one. A new channel performs a fresh DNS
+   * resolution and a fresh connection, healing a channel stuck against a peer that has been
+   * recreated. Caller must hold {@code lock}. No-op if the peer is no longer a replication target
+   * (its address is gone from every configuration map).
    */
   void rebuildTransportLocked(String peerId) {
     String address = addressOf(peerId);
@@ -1031,10 +1029,10 @@ public final class RaftNode implements RaftRpcHandler {
   }
 
   /**
-   * The highest commit index the LEADER has reported to this node (v105). A follower compares it
-   * with its own {@link #appliedIndex()} to answer "am I actually up to date?" — the question
-   * nobody could answer during the outage, when three nodes had an empty state machine and
-   * nonetheless reported healthy.
+   * The highest commit index the LEADER has reported to this node. A follower compares it with its
+   * own {@link #appliedIndex()} to answer "am I actually up to date?" — the question nobody could
+   * answer during the outage, when three nodes had an empty state machine and nonetheless reported
+   * healthy.
    */
   public long leaderCommitSeen() {
     return Math.max(leaderCommitSeen, commitIndex.get());
@@ -1788,7 +1786,7 @@ public final class RaftNode implements RaftRpcHandler {
     LOG.info("[{}] {}", config.selfId(), msg);
   }
 
-  /** v101: replication problems belong at WARN — they used to be logged nowhere at all. */
+  /** Replication problems belong at WARN — they used to be logged nowhere at all. */
   void logWarn(String msg) {
     LOG.warn("[{}] {}", config.selfId(), msg);
   }

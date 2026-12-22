@@ -20,8 +20,8 @@ import java.util.Locale;
  * The segmented write-ahead log is the standard Raft log: a node that sets no {@code
  * raft.storage.type} runs on it. Berkeley DB stays available as {@code bdb}.
  *
- * <p>The default has moved before. v113 chose the WAL, and the JMH benchmarks (v112/v114), run on
- * the machine the cluster runs on, then moved it back to Berkeley DB:
+ * <p>The default has moved before. It was the WAL first, and the JMH benchmarks, run on the machine
+ * the cluster runs on, then moved it back to Berkeley DB:
  *
  * <pre>
  *   recovery @ 50k entries   WAL 378 ms   BDB  49 ms    BDB 7.8x   (WAL is linear; BDB is not)

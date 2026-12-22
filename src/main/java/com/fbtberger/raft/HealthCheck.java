@@ -31,7 +31,7 @@ public final class HealthCheck {
   }
 
   /**
-   * Stricter than {@link #readiness()}: may this node <b>serve reads</b>? (v105)
+   * Stricter than {@link #readiness()}: may this node <b>serve reads</b>?
    *
    * <p>Readiness alone is not enough, as an outage on the dev cluster showed: three nodes had an
    * empty state machine — they applied nothing for hours — while still reporting UP, because
@@ -66,8 +66,8 @@ public final class HealthCheck {
    * Pure readiness-to-{@link Status} mapping. {@code readyToServe} decides UP/DOWN; the role, the
    * learner flag and the leader id only shape the human-readable message.
    *
-   * <p><b>Why the learner flag is not part of {@link ServerRole}</b> (v107). A learner is not a
-   * fourth role: §4.2.1 makes it a non-voting <em>member</em>, and it is a FOLLOWER like any other.
+   * <p><b>Why the learner flag is not part of {@link ServerRole}</b>. A learner is not a fourth
+   * role: §4.2.1 makes it a non-voting <em>member</em>, and it is a FOLLOWER like any other.
    * Membership and role are different questions, and folding one into the other would misrepresent
    * the algorithm — so the role enum stays exactly as Figure 4 has it, and the flag rides
    * alongside.

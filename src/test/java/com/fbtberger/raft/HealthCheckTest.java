@@ -88,7 +88,7 @@ class HealthCheckTest {
     assertTrue(s.message().contains("no recent leader contact"));
   }
 
-  // ── learners are reported as such (v107) ──────────────────────────────────
+  // ── learners are reported as such ──────────────────────────────────
   //
   // Every non-leader used to report "follower", so a learner and a voting follower looked
   // identical from outside. They are not the same thing when one of them disappears: a missing
@@ -125,7 +125,7 @@ class HealthCheckTest {
     assertEquals(3, ServerRole.values().length);
   }
 
-  // ── serving(): stricter than readiness (v105) ─────────────────────────────
+  // ── serving(): stricter than readiness ─────────────────────────────
 
   @Test
   void servingIsDownForAWitness_whateverItsRole() throws Exception {

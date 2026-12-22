@@ -16,9 +16,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * v118 (follower half) — a rejected AppendEntries must report the follower's own last log index, so
- * the leader can back a stale-high matchIndex down instead of pinning nextIndex above the snapshot
- * boundary forever.
+ * A rejected AppendEntries must report the follower's own last log index, so the leader can back a
+ * stale-high matchIndex down instead of pinning nextIndex above the snapshot boundary forever.
  *
  * <p>These drive {@link RaftNode#handleAppendEntries} directly (no election, no transport), the
  * same deterministic style as {@code SnapshotCatchUpGateTest}.

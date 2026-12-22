@@ -47,8 +47,8 @@ import org.junit.jupiter.api.Test;
  * </pre>
  *
  * So the quorum confirmation, the voting-member rule, and the step-down handling had never once
- * been executed. That is how v108's bug survived: the barrier's quorum rule was wrong under joint
- * consensus, and nothing ever ran it.
+ * been executed. That is how an earlier bug survived: the barrier's quorum rule was wrong under
+ * joint consensus, and nothing ever ran it.
  *
  * <p>Coverage that skips the mechanism is not coverage. These tests build a leader with several
  * voters and withhold acknowledgements on purpose, so the barrier actually has to decide.
@@ -169,7 +169,7 @@ class ReadIndexBarrierTest {
         "a pending read must fail as 'not the leader', not hang and not succeed");
   }
 
-  // ── joint consensus (§4.3) — the v108 bug, end to end ────────────────────
+  // ── joint consensus (§4.3) — the quorum bug, end to end ────────────────────
 
   /**
    * THE REGRESSION, in a running node.

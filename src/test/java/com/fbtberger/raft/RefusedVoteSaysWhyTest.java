@@ -31,7 +31,7 @@ import org.slf4j.LoggerFactory;
  * transfer on the Pi cluster failed that way: the target campaigned, all five voters adopted its
  * term, not one granted it a vote, and no node recorded a reason -- the fault had to be
  * reconstructed from timestamps and replication state. The PreVote handler had already been taught
- * this in v122, in the words of issue #2: the side that knows the reason was the silent one.
+ * this first, in the words of issue #2: the side that knows the reason was the silent one.
  *
  * <p>So the refusal names the two things that decide it -- whether this node may still vote in the
  * term, and whether the candidate's log is far enough along -- and the logs they are compared on,
