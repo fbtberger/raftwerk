@@ -537,7 +537,22 @@ public final class WalStorage implements RaftStorage {
     deleteObsoleteSegments();
   }
 
+  /**
+   * Deletes the segments whose entries are all covered by the snapshot. That includes the one being
+   * written to: a new one takes its place first. Otherwise a node with few commands would keep the
+   * entries it has compacted on its disk until 64 MB have come together, which may take years.
+   */
   private void deleteObsoleteSegments() {
+    try {
+      // Not synced first: every entry in it is covered by the snapshot, which is on the disk.
+      if (activeSegment.length() > 0
+          && index.values().stream().noneMatch(we -> we.segmentId == activeSegmentId)) {
+        activeSegment.close();
+        createSegment(activeSegmentId + 1);
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
     List<Integer> toDelete = new ArrayList<>();
     for (var entry : segmentFiles.entrySet()) {
       int segId = entry.getKey();

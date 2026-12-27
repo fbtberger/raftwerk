@@ -5,6 +5,7 @@
 package com.fbtberger.raft;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fbtberger.raft.proto.LogEntry;
 import com.google.protobuf.ByteString;
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -116,6 +120,39 @@ class WalStorageSegmentTest {
     assertNull(store.getLogEntry(35), "compacted away");
     assertNotNull(store.getLogEntry(36), "past the boundary -- kept");
     assertEquals(40, store.getLastLogIndex());
+  }
+
+  @Test
+  void compactionLeavesNothingOfTheCompactedEntriesInTheActiveSegment() throws Exception {
+    store.close();
+    store = new WalStorage(tempDir); // one segment of 64 MB, far from full
+    store.appendEntries(range(1, 40, 2));
+
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(39, 2, new byte[0], new byte[0]));
+    assertTrue(filesContain("cmd-39"), "entry 40 is still needed, and with it its segment");
+
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(40, 2, new byte[0], new byte[0]));
+    assertFalse(filesContain("cmd-"), "every entry is in the snapshot");
+    assertEquals(1, segmentCount());
+
+    store.close();
+    store = new WalStorage(tempDir);
+    assertEquals(40, store.getLastLogIndex());
+    assertEquals(2, store.getLastLogTerm());
+    store.appendEntries(range(41, 42, 3));
+    store.close();
+    store = new WalStorage(tempDir);
+    assertEquals("cmd-41", store.getLogEntry(41).getCommand().toStringUtf8());
+    assertEquals(42, store.getLastLogIndex());
+  }
+
+  private boolean filesContain(String text) throws IOException {
+    for (File file : tempDir.listFiles()) {
+      if (Files.readString(file.toPath(), StandardCharsets.ISO_8859_1).contains(text)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private int segmentCount() {
