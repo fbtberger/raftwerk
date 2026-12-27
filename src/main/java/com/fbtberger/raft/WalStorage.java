@@ -15,9 +15,12 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -45,6 +48,11 @@ public final class WalStorage implements RaftStorage {
 
   static final int FRAME_HEADER_SIZE = 8; // 4B length + 4B CRC32
   static final long DEFAULT_MAX_SEGMENT_BYTES = 64 * 1024 * 1024; // 64 MB
+
+  /** What a compaction may move at once: written and synced while the log waits. */
+  static final int MAX_MOVED_BYTES = 4 * 1024 * 1024;
+
+  private static final String MOVING_FILE = "wal-moving.tmp";
   private static final Pattern SEGMENT_PATTERN = Pattern.compile("wal-(\\d{6})\\.log");
 
   private final File dataDir;
@@ -297,7 +305,7 @@ public final class WalStorage implements RaftStorage {
 
     try {
       // Delete all segments after the one containing the truncation point
-      List<Integer> toRemove = new ArrayList<>(segmentFiles.tailMap(firstSegId, false).keySet());
+      List<Integer> toRemove = List.copyOf(segmentFiles.tailMap(firstSegId, false).keySet());
       for (int segId : toRemove) {
         if (segId == activeSegmentId) {
           activeSegment.close();
@@ -534,36 +542,77 @@ public final class WalStorage implements RaftStorage {
       lastLogTerm = meta.lastIncludedTerm;
     }
 
-    deleteObsoleteSegments();
+    compactSegments();
   }
 
   /**
-   * Deletes the segments whose entries are all covered by the snapshot. That includes the one being
-   * written to: a new one takes its place first. Otherwise a node with few commands would keep the
-   * entries it has compacted on its disk until 64 MB have come together, which may take years.
+   * Takes the entries the snapshot covers off the disk. Of the segment being written to, the
+   * entries still needed move into a new one; otherwise a node with few commands would keep what it
+   * has compacted until 64 MB have come together, which may take years. If they are more than
+   * {@link #MAX_MOVED_BYTES} (a slow snapshot under load), they stay where they are, writing goes
+   * on in a new segment, and the next compaction finds the old one empty.
    */
-  private void deleteObsoleteSegments() {
+  private void compactSegments() {
     try {
-      // Not synced first: every entry in it is covered by the snapshot, which is on the disk.
-      if (activeSegment.length() > 0
-          && index.values().stream().noneMatch(we -> we.segmentId == activeSegmentId)) {
-        activeSegment.close();
-        createSegment(activeSegmentId + 1);
+      List<Map.Entry<Long, WalEntry>> live =
+          index.entrySet().stream().filter(e -> e.getValue().segmentId == activeSegmentId).toList();
+      long bytes = live.stream().mapToLong(e -> FRAME_HEADER_SIZE + e.getValue().length).sum();
+      if (activeSegment.length() > bytes) {
+        // Until it is deleted it is an older segment, and in those recovery accepts no torn end.
+        syncActiveSegment();
+        if (bytes <= MAX_MOVED_BYTES) {
+          moveToNewSegment(live, (int) bytes);
+        } else {
+          activeSegment.close();
+          createSegment(activeSegmentId + 1);
+        }
       }
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    List<Integer> toDelete = new ArrayList<>();
-    for (var entry : segmentFiles.entrySet()) {
-      int segId = entry.getKey();
-      if (segId == activeSegmentId) continue;
-      boolean hasLiveEntries = index.values().stream().anyMatch(we -> we.segmentId == segId);
-      if (!hasLiveEntries) {
-        toDelete.add(segId);
-      }
+    deleteSegmentsWithoutEntries();
+  }
+
+  /**
+   * The new segment gets its name only when it is complete and on the disk. A crash before leaves
+   * the old one as it was; after, recovery takes each entry from the newer one.
+   */
+  private void moveToNewSegment(List<Map.Entry<Long, WalEntry>> live, int bytes)
+      throws IOException {
+    byte[] frames = new byte[bytes];
+    int at = 0;
+    Map<Long, WalEntry> moved = new HashMap<>();
+    int segId = activeSegmentId + 1;
+    for (var entry : live) {
+      WalEntry we = entry.getValue();
+      activeSegment.seek(we.fileOffset - FRAME_HEADER_SIZE);
+      activeSegment.readFully(frames, at, FRAME_HEADER_SIZE + we.length);
+      moved.put(entry.getKey(), new WalEntry(segId, at + FRAME_HEADER_SIZE, we.length));
+      at += FRAME_HEADER_SIZE + we.length;
     }
-    for (int segId : toDelete) {
-      segmentFiles.remove(segId).delete();
+    File tmp = new File(dataDir, MOVING_FILE);
+    try (FileOutputStream out = new FileOutputStream(tmp)) {
+      out.write(frames);
+      out.getFD().sync();
+    }
+    if (!tmp.renameTo(segmentFile(segId))) {
+      throw new IOException("rename " + tmp.getName() + " -> segment " + segId + " failed");
+    }
+    activeSegment.close();
+    createSegment(segId);
+    index.putAll(moved);
+  }
+
+  private void deleteSegmentsWithoutEntries() {
+    Set<Integer> needed = new HashSet<>();
+    for (WalEntry we : index.values()) {
+      needed.add(we.segmentId);
+    }
+    needed.add(activeSegmentId);
+    for (int segId : List.copyOf(segmentFiles.keySet())) {
+      if (!needed.contains(segId)) {
+        segmentFiles.remove(segId).delete();
+      }
     }
   }
 
@@ -625,6 +674,7 @@ public final class WalStorage implements RaftStorage {
   }
 
   private void discoverSegments() {
+    new File(dataDir, MOVING_FILE).delete(); // not finished, the entries are still in their segment
     File[] files = dataDir.listFiles();
     if (files == null) return;
     for (File f : files) {
@@ -648,6 +698,8 @@ public final class WalStorage implements RaftStorage {
       }
     }
     refuseALogWithAHole();
+    // Left by a crash in the middle of a compaction.
+    deleteSegmentsWithoutEntries();
   }
 
   /**
