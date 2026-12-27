@@ -5,6 +5,7 @@
 package com.fbtberger.raft;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fbtberger.raft.proto.LogEntry;
 import com.google.protobuf.ByteString;
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -116,6 +120,110 @@ class WalStorageSegmentTest {
     assertNull(store.getLogEntry(35), "compacted away");
     assertNotNull(store.getLogEntry(36), "past the boundary -- kept");
     assertEquals(40, store.getLastLogIndex());
+  }
+
+  @Test
+  void compactionLeavesNothingOfTheCompactedEntriesInTheActiveSegment() throws Exception {
+    store.close();
+    store = new WalStorage(tempDir); // one segment of 64 MB, far from full
+    store.appendEntries(range(1, 40, 2));
+
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(39, 2, new byte[0], new byte[0]));
+    assertFalse(filesContain("cmd-39"), "entry 40 is still needed, but not those before it");
+    assertEquals("cmd-40", store.getLogEntry(40).getCommand().toStringUtf8());
+
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(40, 2, new byte[0], new byte[0]));
+    assertFalse(filesContain("cmd-"), "every entry is in the snapshot");
+    assertEquals(1, segmentCount());
+
+    store.close();
+    store = new WalStorage(tempDir);
+    assertEquals(40, store.getLastLogIndex());
+    assertEquals(2, store.getLastLogTerm());
+    store.appendEntries(range(41, 42, 3));
+    store.close();
+    store = new WalStorage(tempDir);
+    assertEquals("cmd-41", store.getLogEntry(41).getCommand().toStringUtf8());
+    assertEquals(42, store.getLastLogIndex());
+  }
+
+  @Test
+  void entriesMovedByACompactionSurviveARestartAndATruncation() {
+    store.close();
+    store = new WalStorage(tempDir);
+    store.appendEntries(range(1, 40, 2));
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(30, 2, new byte[0], new byte[0]));
+    store.appendEntries(range(41, 45, 2));
+    store.truncateFrom(38);
+    store.appendEntries(range(38, 50, 3));
+
+    for (int restart = 0; restart < 2; restart++) {
+      assertEquals(50, store.getLastLogIndex());
+      for (int i = 31; i <= 50; i++) {
+        assertEquals("cmd-" + i, store.getLogEntry(i).getCommand().toStringUtf8());
+        assertEquals(i < 38 ? 2 : 3, store.getLogEntry(i).getTerm());
+      }
+      assertEquals(1, segmentCount());
+      store.close();
+      store = new WalStorage(tempDir);
+    }
+  }
+
+  @Test
+  void aCrashInTheMiddleOfACompactionLeavesOneLog() throws Exception {
+    store.close();
+    store = new WalStorage(tempDir);
+    store.appendEntries(range(1, 40, 2));
+    byte[] before = Files.readAllBytes(tempDir.toPath().resolve("wal-000001.log"));
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(30, 2, new byte[0], new byte[0]));
+    store.close();
+
+    // The old segment was not deleted yet, and another move had only begun.
+    Files.write(tempDir.toPath().resolve("wal-000001.log"), before);
+    Files.write(tempDir.toPath().resolve("wal-moving.tmp"), new byte[5]);
+    store = new WalStorage(tempDir);
+    assertEquals(1, segmentCount(), "the old one goes, or a truncated entry would come back");
+    assertFalse(tempDir.toPath().resolve("wal-moving.tmp").toFile().exists());
+    store.truncateFrom(35);
+    store.close();
+
+    store = new WalStorage(tempDir);
+    assertEquals(34, store.getLastLogIndex());
+    assertEquals("cmd-31", store.getLogEntry(31).getCommand().toStringUtf8());
+  }
+
+  @Test
+  void aLongTailStaysAndTheNextCompactionTakesItsSegment() throws Exception {
+    store.close();
+    store = new WalStorage(tempDir);
+    byte[] big = new byte[WalStorage.MAX_MOVED_BYTES / 2];
+    List<LogEntry> entries = range(1, 1, 1);
+    for (int i = 2; i <= 5; i++) {
+      entries.add(
+          LogEntry.newBuilder()
+              .setIndex(i)
+              .setTerm(1)
+              .setCommand(ByteString.copyFrom(big))
+              .build());
+    }
+    store.appendEntries(entries);
+
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(1, 1, new byte[0], new byte[0]));
+    assertEquals(2, segmentCount(), "writing goes on in a new one");
+    store.appendEntries(range(6, 6, 1));
+    store.saveSnapshotAndCompact(new RaftStorage.Snapshot(5, 1, new byte[0], new byte[0]));
+    assertEquals(1, segmentCount());
+    assertFalse(filesContain("cmd-1"));
+    assertEquals("cmd-6", store.getLogEntry(6).getCommand().toStringUtf8());
+  }
+
+  private boolean filesContain(String text) throws IOException {
+    for (File file : tempDir.listFiles()) {
+      if (Files.readString(file.toPath(), StandardCharsets.ISO_8859_1).contains(text)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private int segmentCount() {

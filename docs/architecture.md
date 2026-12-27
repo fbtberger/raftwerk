@@ -801,7 +801,8 @@ mismatches are truncated. Metadata (term/vote) and snapshots are stored in
 separate files, atomically replaced via rename; a snapshot is written and read as a
 stream (section 7). Supports deferred fsync (§10.2.1)
 via a background thread. Compaction deletes entire obsolete segments after a
-snapshot rather than rewriting.
+snapshot. The entries of the active segment that are still needed (up to 4 MB) move into a new one
+first, so that no compacted entry stays on the disk.
 
 # 10. Errata Fix (§4)
 
